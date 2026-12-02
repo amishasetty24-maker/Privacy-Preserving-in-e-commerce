@@ -1,0 +1,377 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public non-PII user identity and role document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name shown in UI."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer", "admin"],
+          "maxLength": 20,
+          "description": "Role assigned to the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user record was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile document owned strictly by the user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified email address of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "updatedAt"]
+    },
+    "AppUserProfile": {
+      "title": "AppUserProfile",
+      "description": "Application-isolated customer profile created on Google Sign-In for either Kanso Goods or AegisMail.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified normalized email address."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Profile photo URL from Google."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["customer"],
+          "maxLength": 20,
+          "description": "Strictly customer role for app sign-in profiles."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Authentication provider identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when app profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when app profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoUrl", "role", "provider", "createdAt", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Admin role grant marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Admin email address."
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "EcommerceOrderRecord": {
+      "title": "EcommerceOrderRecord",
+      "description": "Cloud-synced Kanso Goods order summary owned by the customer.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique order identifier."
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name on the order."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Order total amount in USD."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ORDER_PLACED", "PAYMENT_CONFIRMED", "SHIPPED", "OUT_FOR_DELIVERY", "DELIVERED"],
+          "maxLength": 32,
+          "description": "Lifecycle status of the order."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["PENDING", "PAID"],
+          "maxLength": 16,
+          "description": "Payment state for the order."
+        },
+        "itemCount": {
+          "type": "integer",
+          "description": "Total item count in the order."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when order was last updated."
+        }
+      },
+      "required": [
+        "orderId",
+        "uid",
+        "customerName",
+        "totalAmount",
+        "status",
+        "paymentStatus",
+        "itemCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhishingAnalysisRecord": {
+      "title": "PhishingAnalysisRecord",
+      "description": "Privacy-preserving AegisMail scan summary synced for the authenticated user.",
+      "type": "object",
+      "properties": {
+        "analysisId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique scan record identifier."
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "senderDomain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 253,
+          "description": "Extracted sender domain (without exposing full recipient PII)."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Email subject preview."
+        },
+        "finalResult": {
+          "type": "string",
+          "enum": ["VERIFIED", "SUSPICIOUS", "UNVERIFIED"],
+          "maxLength": 20,
+          "description": "Multi-stage decision engine verdict."
+        },
+        "mlLabel": {
+          "type": "string",
+          "enum": ["SAFE", "PHISHING"],
+          "maxLength": 16,
+          "description": "TF-IDF + Logistic Regression predicted class."
+        },
+        "mlProbability": {
+          "type": "number",
+          "description": "Phishing probability between 0 and 1."
+        },
+        "urlRiskLevel": {
+          "type": "string",
+          "enum": ["LOW", "MEDIUM", "HIGH"],
+          "maxLength": 16,
+          "description": "Highest URL risk rating from link analysis."
+        },
+        "orderVerificationChecked": {
+          "type": "boolean",
+          "description": "Whether backend order verification was invoked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when scan record was created."
+        }
+      },
+      "required": [
+        "analysisId",
+        "uid",
+        "senderDomain",
+        "subject",
+        "finalResult",
+        "mlLabel",
+        "mlProbability",
+        "urlRiskLevel",
+        "orderVerificationChecked",
+        "createdAt"
+      ]
+    },
+    "TrustedSenderRecord": {
+      "title": "TrustedSenderRecord",
+      "description": "Admin-managed trusted sender entry synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the trusted sender entry."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Trusted sender email address."
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 253,
+          "description": "Trusted sender domain."
+        },
+        "organizationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Organization label."
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who added this trusted sender."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when trusted sender was added."
+        }
+      },
+      "required": ["senderId", "email", "domain", "organizationName", "addedByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Non-PII user identity and role metadata keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "PII user profile isolated under owner-only private subdocument."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Firestore admin RBAC grant documents keyed by admin UID."
+    },
+    "/ecommerce_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/EcommerceOrderRecord" },
+      "description": "Cloud-synced Kanso Goods order summaries owned by customers."
+    },
+    "/phishing_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/PhishingAnalysisRecord" },
+      "description": "Privacy-preserving AegisMail scan summaries owned by users."
+    },
+    "/trusted_senders/{senderId}": {
+      "schema": { "$ref": "#/entities/TrustedSenderRecord" },
+      "description": "Admin-managed trusted sender records."
+    },
+    "/ecommerce_users/{userId}": {
+      "schema": { "$ref": "#/entities/AppUserProfile" },
+      "description": "Isolated Kanso Goods customer profiles keyed by Firebase Auth UID."
+    },
+    "/phishing_users/{userId}": {
+      "schema": { "$ref": "#/entities/AppUserProfile" },
+      "description": "Isolated AegisMail customer profiles keyed by Firebase Auth UID."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix Privacy-Preserving Email Phishing Detection System",
+  "description": "Connected dual-application platform combining Kanso Goods e-commerce with AegisMail ML-powered email phishing detection and backend order verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

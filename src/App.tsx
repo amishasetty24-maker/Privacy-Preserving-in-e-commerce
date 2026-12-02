@@ -1,0 +1,77 @@
+import React, { useEffect, useState } from 'react';
+import { ShoppingBag, ShieldCheck } from 'lucide-react';
+import { EcommerceApp } from './apps/ecommerce/EcommerceApp.tsx';
+import { PhishingApp } from './apps/phishing/PhishingApp.tsx';
+
+type ActiveApplication = 'ecommerce' | 'phishing';
+
+export default function App() {
+  const [activeApp, setActiveApp] = useState<ActiveApplication>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('app') === 'phishing' ? 'phishing' : 'ecommerce';
+  });
+  const [trackOrderId, setTrackOrderId] = useState<string | undefined>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('track') || undefined;
+  });
+  const [forwardedEmailText, setForwardedEmailText] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('app', activeApp);
+    window.history.replaceState({}, '', url.toString());
+  }, [activeApp]);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Slim Dual-Application Switcher Bar */}
+      <div className="bg-zinc-950 text-zinc-300 border-b border-zinc-800 px-4 h-10 flex items-center justify-between text-xs">
+        <span className="hidden sm:inline font-medium text-zinc-400 truncate">
+          Privacy-Preserving Email Phishing Detection System
+        </span>
+        <div className="flex items-center gap-2 ml-auto">
+          <button
+            type="button"
+            onClick={() => setActiveApp('ecommerce')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
+              activeApp === 'ecommerce'
+                ? 'bg-stone-100 text-zinc-950 font-semibold'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            App 1: Kanso Goods (E-Commerce)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveApp('phishing')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded transition-colors whitespace-nowrap shrink-0 ${
+              activeApp === 'phishing'
+                ? 'bg-sky-500 text-slate-950 font-semibold'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            App 2: AegisMail (Phishing Detection)
+          </button>
+        </div>
+      </div>
+
+      {activeApp === 'ecommerce' ? (
+        <EcommerceApp
+          initialTrackOrderId={trackOrderId}
+          onSendEmailToPhishingChecker={(rawEmail) => {
+            setForwardedEmailText(rawEmail);
+            setTrackOrderId(undefined);
+            setActiveApp('phishing');
+          }}
+        />
+      ) : (
+        <PhishingApp
+          incomingEmailText={forwardedEmailText}
+          onConsumeIncomingEmail={() => setForwardedEmailText(undefined)}
+        />
+      )}
+    </div>
+  );
+}

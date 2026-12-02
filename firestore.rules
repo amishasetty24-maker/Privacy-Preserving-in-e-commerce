@@ -1,0 +1,434 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'amishasetty24@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role in ['customer', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoUrl', 'role', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'provider', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.photoUrl is string
+        && data.photoUrl.size() <= 1024
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role == 'customer'
+        && data.provider is string
+        && data.provider.size() >= 1
+        && data.provider.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && isValidId(data.grantedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEcommerceOrder(data) {
+      return data.keys().hasAll([
+          'orderId',
+          'uid',
+          'customerName',
+          'totalAmount',
+          'status',
+          'paymentStatus',
+          'itemCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId',
+          'uid',
+          'customerName',
+          'totalAmount',
+          'status',
+          'paymentStatus',
+          'itemCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.orderId is string
+        && data.orderId.size() >= 3
+        && data.orderId.size() <= 64
+        && data.orderId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.uid)
+        && data.customerName is string
+        && data.customerName.size() >= 1
+        && data.customerName.size() <= 120
+        && data.totalAmount is number
+        && data.totalAmount >= 0
+        && data.totalAmount <= 1000000
+        && data.status is string
+        && data.status.size() <= 32
+        && data.status in ['ORDER_PLACED', 'PAYMENT_CONFIRMED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED']
+        && data.paymentStatus is string
+        && data.paymentStatus.size() <= 16
+        && data.paymentStatus in ['PENDING', 'PAID']
+        && data.itemCount is int
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPhishingAnalysis(data) {
+      return data.keys().hasAll([
+          'analysisId',
+          'uid',
+          'senderDomain',
+          'subject',
+          'finalResult',
+          'mlLabel',
+          'mlProbability',
+          'urlRiskLevel',
+          'orderVerificationChecked',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'analysisId',
+          'uid',
+          'senderDomain',
+          'subject',
+          'finalResult',
+          'mlLabel',
+          'mlProbability',
+          'urlRiskLevel',
+          'orderVerificationChecked',
+          'createdAt'
+        ])
+        && data.analysisId is string
+        && data.analysisId.size() >= 3
+        && data.analysisId.size() <= 64
+        && data.analysisId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.uid)
+        && data.senderDomain is string
+        && data.senderDomain.size() >= 1
+        && data.senderDomain.size() <= 253
+        && data.subject is string
+        && data.subject.size() >= 1
+        && data.subject.size() <= 240
+        && data.finalResult is string
+        && data.finalResult.size() <= 20
+        && data.finalResult in ['VERIFIED', 'SUSPICIOUS', 'UNVERIFIED']
+        && data.mlLabel is string
+        && data.mlLabel.size() <= 16
+        && data.mlLabel in ['SAFE', 'PHISHING']
+        && data.mlProbability is number
+        && data.mlProbability >= 0
+        && data.mlProbability <= 1
+        && data.urlRiskLevel is string
+        && data.urlRiskLevel.size() <= 16
+        && data.urlRiskLevel in ['LOW', 'MEDIUM', 'HIGH']
+        && data.orderVerificationChecked is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrustedSender(data) {
+      return data.keys().hasAll(['senderId', 'email', 'domain', 'organizationName', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'email', 'domain', 'organizationName', 'addedByUid', 'createdAt'])
+        && data.senderId is string
+        && data.senderId.size() >= 2
+        && data.senderId.size() <= 128
+        && data.senderId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.domain is string
+        && data.domain.size() >= 3
+        && data.domain.size() <= 253
+        && data.organizationName is string
+        && data.organizationName.size() >= 1
+        && data.organizationName.size() <= 120
+        && isValidId(data.addedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'customer'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']))
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/profile {
+        allow get: if isValidId(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidUserPrivateProfile(incoming())
+          && isOwner(userId)
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidUserPrivateProfile(incoming())
+          && isOwner(userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId) && isAdmin();
+      }
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(adminId)
+        && isValidAdminGrant(incoming())
+        && incoming().uid == adminId
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    match /ecommerce_orders/{orderId} {
+      allow get: if isValidId(orderId)
+        && isSignedIn()
+        && (existing().uid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidEcommerceOrder(incoming())
+        && incoming().orderId == orderId
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'ORDER_PLACED'
+        && incoming().paymentStatus == 'PENDING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidEcommerceOrder(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt']))
+          || (
+            existing().uid == request.auth.uid
+            && existing().status != 'DELIVERED'
+            && existing().status == 'ORDER_PLACED'
+            && existing().paymentStatus == 'PENDING'
+            && incoming().status == 'PAYMENT_CONFIRMED'
+            && incoming().paymentStatus == 'PAID'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /phishing_analyses/{analysisId} {
+      allow get: if isValidId(analysisId)
+        && isSignedIn()
+        && (existing().uid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (existing().uid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(analysisId)
+        && isValidPhishingAnalysis(incoming())
+        && incoming().analysisId == analysisId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidId(analysisId)
+        && isVerifiedUser()
+        && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    match /trusted_senders/{senderId} {
+      allow get: if isValidId(senderId) && isVerifiedUser();
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(senderId)
+        && isValidTrustedSender(incoming())
+        && incoming().senderId == senderId
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+
+      allow update: if false;
+      allow delete: if isValidId(senderId) && isAdmin();
+    }
+
+    match /ecommerce_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAppUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAppUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().role == existing().role
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'provider', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /phishing_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAppUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidAppUserProfile(incoming())
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().role == existing().role
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'provider', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+  }
+}

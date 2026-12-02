@@ -1,0 +1,84 @@
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+function cleanEnvValue(value: string | undefined): string {
+  let trimmed = (value || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function normalizeSmtpPassword(rawPass: string | undefined, smtpHost: string): string {
+  const cleaned = cleanEnvValue(rawPass);
+  if (
+    smtpHost.toLowerCase().includes('gmail') &&
+    /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(cleaned)
+  ) {
+    return cleaned.replace(/\s+/g, '');
+  }
+  return cleaned;
+}
+
+const port = Number(process.env.PORT || 3000);
+const appUrl = (process.env.APP_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+
+const smtpHost = cleanEnvValue(process.env.SMTP_HOST);
+const smtpPort = Number(cleanEnvValue(process.env.SMTP_PORT) || 587);
+const smtpSecureEnv = cleanEnvValue(process.env.SMTP_SECURE).toLowerCase();
+const smtpSecure =
+  smtpSecureEnv === 'true' ? true : smtpSecureEnv === 'false' ? false : smtpPort === 465;
+
+export const env = {
+  port,
+  appUrl,
+  nodeEnv: process.env.NODE_ENV || 'development',
+
+  // Separate secrets per application for strict isolation
+  jwtSecretEcommerce:
+    process.env.JWT_SECRET_ECOMMERCE || 'dev_ecommerce_jwt_secret_change_in_production_2026',
+  jwtSecretPhishing:
+    process.env.JWT_SECRET_PHISHING || 'dev_phishing_jwt_secret_change_in_production_2026',
+
+  // Backend-to-backend service key for POST /api/verify-order
+  interAppApiKey:
+    process.env.INTER_APP_API_KEY || 'dev_inter_app_verify_key_change_in_production_2026',
+
+  // Separate admin accounts & passwords configured strictly via environment variables / AI Studio Secrets
+  ecommerceAdminEmail: (process.env.ECOMMERCE_ADMIN_EMAIL || 'admin@kansogoods.com')
+    .trim()
+    .toLowerCase(),
+  ecommerceAdminPassword: cleanEnvValue(process.env.ECOMMERCE_ADMIN_PASSWORD),
+
+  phishingAdminEmail: (process.env.PHISHING_ADMIN_EMAIL || 'secadmin@aegismail.io')
+    .trim()
+    .toLowerCase(),
+  phishingAdminPassword: cleanEnvValue(process.env.PHISHING_ADMIN_PASSWORD),
+
+  // SMTP configuration for Nodemailer
+  smtpHost,
+  smtpPort: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 587,
+  smtpSecure,
+  smtpUser: cleanEnvValue(process.env.SMTP_USER),
+  smtpPass: normalizeSmtpPassword(process.env.SMTP_PASS, smtpHost),
+  smtpFrom: cleanEnvValue(process.env.SMTP_FROM) || 'Kanso Goods <orders@kansogoods.com>',
+
+  get smtpConfigured(): boolean {
+    return Boolean(this.smtpHost && this.smtpUser && this.smtpPass);
+  },
+
+  get missingSmtpVars(): string[] {
+    const missing: string[] = [];
+    if (!this.smtpHost) missing.push('SMTP_HOST');
+    if (!cleanEnvValue(process.env.SMTP_PORT)) missing.push('SMTP_PORT');
+    if (!this.smtpUser) missing.push('SMTP_USER');
+    if (!this.smtpPass) missing.push('SMTP_PASS');
+    if (!cleanEnvValue(process.env.SMTP_FROM)) missing.push('SMTP_FROM');
+    return missing;
+  },
+};
