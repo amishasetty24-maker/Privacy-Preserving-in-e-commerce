@@ -14,6 +14,8 @@ import {
   Mail,
   Send,
   X,
+  Play,
+  Square,
 } from 'lucide-react';
 import { ecommerceApi, setEcommerceToken } from '../../api/client.ts';
 import type {
@@ -41,9 +43,17 @@ interface SecurityEvent {
   created_at: string;
 }
 
+interface DemoTrackingSnapshot {
+  order_id: string;
+  next_status: Extract<OrderStatus, 'SHIPPED' | 'OUT_FOR_DELIVERY' | 'DELIVERED'>;
+  scheduled_at: string;
+  interval_ms: number;
+}
+
 const ORDER_STATUSES: OrderStatus[] = [
   'ORDER_PLACED',
   'PAYMENT_CONFIRMED',
+  'PROCESSING',
   'SHIPPED',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -81,6 +91,11 @@ export const EcommerceAdminPortal: React.FC<{
   const [smtpResult, setSmtpResult] = useState<SmtpTestResult | null>(null);
   const [smtpRequestError, setSmtpRequestError] = useState('');
   const [statusUpdates, setStatusUpdates] = useState<Record<string, OrderStatus>>({});
+  const [demoSchedulers, setDemoSchedulers] = useState<Record<string, DemoTrackingSnapshot>>({});
+  const [demoIntervalMs, setDemoIntervalMs] = useState(30_000);
+  const [demoOrderSelection, setDemoOrderSelection] = useState('');
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoClock, setDemoClock] = useState(Date.now());
   const [bannerMessage, setBannerMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -98,18 +113,29 @@ export const EcommerceAdminPortal: React.FC<{
 
   const loadAdminData = async () => {
     try {
-      const [statsRes, prodRes, ordRes, secRes, smtpRes] = await Promise.all([
+      const [statsRes, prodRes, ordRes, secRes, smtpRes, demoRes] = await Promise.all([
         ecommerceApi.get<AdminStats>('/admin/stats', true),
         ecommerceApi.get<{ products: Product[] }>('/products'),
         ecommerceApi.get<{ orders: Order[] }>('/admin/orders', true),
         ecommerceApi.get<{ events: SecurityEvent[] }>('/admin/security-events', true),
         ecommerceApi.get<{ smtp: SmtpStatusSummary }>('/admin/smtp-status', true),
+        ecommerceApi.get<{ interval_ms: number; schedulers: DemoTrackingSnapshot[] }>(
+          '/admin/demo-tracking',
+          true
+        ),
       ]);
       setStats(statsRes);
       setProducts(prodRes.products);
       setOrders(ordRes.orders);
       setSecurityEvents(secRes.events);
       setSmtpStatus(smtpRes.smtp);
+      setDemoIntervalMs(demoRes.interval_ms);
+      setDemoSchedulers(Object.fromEntries(demoRes.schedulers.map((scheduler) => [scheduler.order_id, scheduler])));
+      setDemoOrderSelection((current) =>
+        current && ordRes.orders.some((order) => order.id === current && order.demo_eligible)
+          ? current
+          : ordRes.orders.find((order) => order.demo_eligible)?.id || ''
+      );
       const nextMap: Record<string, OrderStatus> = {};
       for (const o of ordRes.orders) {
         nextMap[o.id] = o.status;
@@ -125,6 +151,43 @@ export const EcommerceAdminPortal: React.FC<{
       loadAdminData();
     }
   }, [adminUser]);
+
+  const hasActiveDemo = Object.keys(demoSchedulers).length > 0;
+
+  useEffect(() => {
+    if (!hasActiveDemo || adminUser?.role !== 'admin') return;
+    const timer = window.setInterval(async () => {
+      try {
+        const [ordRes, demoRes] = await Promise.all([
+          ecommerceApi.get<{ orders: Order[] }>('/admin/orders', true),
+          ecommerceApi.get<{ interval_ms: number; schedulers: DemoTrackingSnapshot[] }>(
+            '/admin/demo-tracking',
+            true
+          ),
+        ]);
+        setOrders(ordRes.orders);
+        setDemoIntervalMs(demoRes.interval_ms);
+        setDemoSchedulers(Object.fromEntries(demoRes.schedulers.map((scheduler) => [scheduler.order_id, scheduler])));
+        const activeIds = new Set(demoRes.schedulers.map((scheduler) => scheduler.order_id));
+        setStatusUpdates((previous) => {
+          const next = { ...previous };
+          ordRes.orders.forEach((order) => {
+            if (activeIds.has(order.id)) next[order.id] = order.status;
+          });
+          return next;
+        });
+      } catch {
+        // Keep the last known schedule visible if a refresh briefly fails.
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveDemo, adminUser]);
+
+  useEffect(() => {
+    if (!hasActiveDemo) return;
+    const timer = window.setInterval(() => setDemoClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveDemo]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,6 +324,71 @@ export const EcommerceAdminPortal: React.FC<{
       await loadAdminData();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to update order status.');
+    }
+  };
+
+  const handleStartDemoTracking = async () => {
+    if (!demoOrderSelection) return;
+    setErrorMessage('');
+    setBannerMessage('');
+    setDemoBusy(true);
+    try {
+      const result = await ecommerceApi.post<{
+        scheduler: DemoTrackingSnapshot;
+        interval_ms: number;
+      }>(`/admin/demo-tracking/${encodeURIComponent(demoOrderSelection)}/start`, {}, true);
+      setDemoIntervalMs(result.interval_ms);
+      setDemoSchedulers((current) => ({ ...current, [result.scheduler.order_id]: result.scheduler }));
+      setBannerMessage(
+        `Demo tracking started for ${result.scheduler.order_id}. Next simulated status: ${result.scheduler.next_status}.`
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to start demo tracking.');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleStartDemoAutoTracking = async (orderId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    setDemoBusy(true);
+    try {
+      const result = await ecommerceApi.post<{
+        scheduler: {
+          order_id: string;
+          next_status: OrderStatus;
+          scheduled_at: string;
+          interval_ms: number;
+        };
+      }>(`/admin/orders/${encodeURIComponent(orderId)}/demo-auto-tracking`, {}, true);
+      setBannerMessage(
+        `Demo Auto Tracking started for ${result.scheduler.order_id}. ${result.scheduler.next_status} is scheduled at ${new Date(result.scheduler.scheduled_at).toLocaleTimeString()}. Simulation only.`
+      );
+      await loadAdminData();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to start demo auto tracking.');
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const handleStopDemoTracking = async (orderId: string) => {
+    setErrorMessage('');
+    try {
+      await ecommerceApi.post<{ stopped: boolean }>(
+        `/admin/demo-tracking/${encodeURIComponent(orderId)}/stop`,
+        {},
+        true
+      );
+      setDemoSchedulers((current) => {
+        const next = { ...current };
+        delete next[orderId];
+        return next;
+      });
+      setBannerMessage(`Demo tracking stopped for ${orderId}. The current order status was not changed.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to stop demo tracking.');
     }
   };
 
@@ -551,7 +679,84 @@ export const EcommerceAdminPortal: React.FC<{
 
       {/* Orders Tab */}
       {tab === 'orders' && (
-        <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
+        <div>
+          <div className="mb-5 p-4 border border-amber-200 bg-amber-50/70 rounded-lg">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-[220px] flex-1">
+                <p className="text-xs font-semibold text-amber-900">DEMO ONLY · simulated tracking</p>
+                <p className="mt-1 text-xs text-amber-900/80">
+                  No package is actually shipped or delivered. Status changes and email history are simulated.
+                </p>
+              </div>
+              <select
+                aria-label="Select a test order for demo tracking"
+                value={demoOrderSelection}
+                onChange={(event) => setDemoOrderSelection(event.target.value)}
+                className="min-w-[220px] px-3 py-2 text-xs border border-stone-300 rounded-md bg-white"
+              >
+                <option value="">Select a TEST order</option>
+                {orders.filter((order) => order.demo_eligible).map((order) => (
+                  <option key={order.id} value={order.id}>
+                    {order.id} · {order.status}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleStartDemoTracking}
+                disabled={
+                  demoBusy ||
+                  !demoOrderSelection ||
+                  Boolean(demoSchedulers[demoOrderSelection]) ||
+                  !['PAYMENT_CONFIRMED', 'SHIPPED', 'OUT_FOR_DELIVERY'].includes(
+                    orders.find((order) => order.id === demoOrderSelection)?.status || ''
+                  )
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-zinc-900 text-white text-xs font-medium rounded-md hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Start Demo Tracking
+              </button>
+              <span className="text-xs text-zinc-600">
+                {Math.round(demoIntervalMs / 1000)} second interval
+              </span>
+            </div>
+            {orders.every((order) => !order.demo_eligible) && (
+              <p className="mt-3 text-xs text-zinc-600">No TEST orders are available.</p>
+            )}
+            {Object.values(demoSchedulers).length > 0 && (
+              <div className="mt-4 pt-3 border-t border-amber-200 space-y-2">
+                {Object.values(demoSchedulers).map((scheduler) => {
+                  const secondsRemaining = Math.max(
+                    0,
+                    Math.ceil((Date.parse(scheduler.scheduled_at) - demoClock) / 1000)
+                  );
+                  return (
+                    <div
+                      key={scheduler.order_id}
+                      className="flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <p className="text-zinc-800">
+                        <span className="font-mono-data font-semibold">{scheduler.order_id}</span>
+                        <span className="mx-2 text-zinc-400">Next simulated status</span>
+                        <span className="font-mono-data font-semibold">{scheduler.next_status}</span>
+                        <span className="ml-2 text-zinc-600">in {secondsRemaining}s</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => handleStopDemoTracking(scheduler.order_id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-stone-300 bg-white text-zinc-700 rounded-md hover:bg-stone-100"
+                      >
+                        <Square className="w-3 h-3" />
+                        Stop Demo
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -582,9 +787,14 @@ export const EcommerceAdminPortal: React.FC<{
                     </td>
                     <td className="py-3.5 px-4">
                       <span className="font-mono-data text-xs text-zinc-800">{order.status}</span>
+                      {order.demo_progression_scheduled && (
+                        <span className="mt-1 block text-[11px] font-medium text-amber-800">
+                          Demo auto tracking scheduled
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <select
                           value={statusUpdates[order.id] || order.status}
                           onChange={(e) =>
@@ -601,6 +811,22 @@ export const EcommerceAdminPortal: React.FC<{
                             </option>
                           ))}
                         </select>
+                        {order.demo_eligible && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartDemoAutoTracking(order.id)}
+                            disabled={
+                              demoBusy ||
+                              Boolean(order.demo_progression_scheduled) ||
+                              Boolean(demoSchedulers[order.id]) ||
+                              order.payment_status !== 'PAID' ||
+                              order.status !== 'PAYMENT_CONFIRMED'
+                            }
+                            className="px-3 py-1.5 border border-amber-700 text-amber-900 text-xs font-medium rounded-md hover:bg-amber-50 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                          >
+                            Demo Auto Tracking
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleUpdateOrderStatus(order.id)}
@@ -621,6 +847,7 @@ export const EcommerceAdminPortal: React.FC<{
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}

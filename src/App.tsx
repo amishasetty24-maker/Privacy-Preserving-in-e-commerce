@@ -1,11 +1,33 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { ShoppingBag, ShieldCheck } from 'lucide-react';
 import { EcommerceApp } from './apps/ecommerce/EcommerceApp.tsx';
 import { PhishingApp } from './apps/phishing/PhishingApp.tsx';
 
 type ActiveApplication = 'ecommerce' | 'phishing';
+const SecurityAdminApp = lazy(() =>
+  import('./apps/phishing/SecurityAdminApp.tsx').then(({ SecurityAdminApp: component }) => ({
+    default: component,
+  }))
+);
 
 export default function App() {
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  return pathname === '/security-admin' ? (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-[#0B1120] text-slate-300 flex items-center justify-center">
+          <p className="text-sm">Loading administrator portal...</p>
+        </main>
+      }
+    >
+      <SecurityAdminApp />
+    </Suspense>
+  ) : (
+    <ApplicationSwitcher />
+  );
+}
+
+function ApplicationSwitcher() {
   const [activeApp, setActiveApp] = useState<ActiveApplication>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('app') === 'phishing' ? 'phishing' : 'ecommerce';

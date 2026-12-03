@@ -10,6 +10,19 @@ export interface ParsedEmailFields {
   orderId: string | null;
   claimedStatus: OrderStatus | null;
   claimedStatusRaw: string | null;
+  claimedEvent: string | null;
+  emailDate: string | null;
+  replyTo: string;
+  authenticationResults: string;
+  authenticationResultsAvailable: boolean;
+  headerFromAlignment: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  spf: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dkim: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dmarc: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  originalHeadersAvailable: boolean;
+  claimedAmount: number | null;
+  claimedCurrency: string | null;
+  claimedPaymentStatus: 'PENDING' | 'PAID' | 'REFUNDED' | null;
 }
 
 function extractEmailAddress(raw: string): string {
@@ -18,6 +31,11 @@ function extractEmailAddress(raw: string): string {
   if (angleMatch) return angleMatch[1].toLowerCase().trim();
   const plainMatch = raw.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/);
   return plainMatch ? plainMatch[1].toLowerCase().trim() : '';
+}
+
+function extractSingleEmailAddress(raw: string): string {
+  const addresses = raw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+  return addresses.length === 1 ? addresses[0].toLowerCase().trim() : '';
 }
 
 function stripHtmlSafely(htmlContent: string): string {
@@ -77,6 +95,7 @@ function extractClaimedOrderStatus(
     'CANCELLED',
     'OUT_FOR_DELIVERY',
     'PAYMENT_CONFIRMED',
+    'PROCESSING',
     'ORDER_PLACED',
     'DELIVERED',
     'SHIPPED',
@@ -98,6 +117,7 @@ function extractClaimedOrderStatus(
     { status: 'OUT_FOR_DELIVERY', regex: /\b(out\s+for\s+delivery|arriving\s+today|en\s+route\s+today)\b/i },
     { status: 'DELIVERED', regex: /\b(has\s+been\s+delivered|was\s+delivered|marked\s+delivered|delivery\s+complete)\b/i },
     { status: 'SHIPPED', regex: /\b(has\s+shipped|been\s+shipped|order\s+shipped|dispatched|in\s+transit)\b/i },
+    { status: 'PROCESSING', regex: /\b(order\s+processing|being\s+prepared|processing\s+your\s+order)\b/i },
     { status: 'PAYMENT_CONFIRMED', regex: /\b(payment\s+confirmed|payment\s+received|paid\s+in\s+full)\b/i },
     { status: 'ORDER_PLACED', regex: /\b(order\s+placed|received\s+your\s+order|order\s+received)\b/i },
   ];
@@ -110,6 +130,87 @@ function extractClaimedOrderStatus(
   }
 
   return { status: null, raw: null };
+}
+
+function extractClaimedEvent(subject: string, body: string): string | null {
+  const status = extractClaimedOrderStatus(subject, body).status;
+  if (status) return status;
+  const combined = `${subject}\n${body}`;
+  if (/\brefund\s+(has\s+been\s+)?completed|refund\s+complete\b/i.test(combined)) return 'REFUND_COMPLETED';
+  if (/\brefund\s+(has\s+been\s+)?initiated|refund\s+pending\b/i.test(combined)) return 'REFUND_INITIATED';
+  return null;
+}
+
+function extractBusinessDetails(subject: string, body: string): {
+  amount: number | null;
+  currency: string | null;
+  paymentStatus: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+} {
+  const combined = `${subject}\n${body}`;
+  const amountMatch = combined.match(
+    /(?:total(?:\s+amount)?|amount(?:\s+paid)?|payment)\s*[:=]?\s*(?:(USD|INR|EUR|GBP)\s*)?([$€£₹])?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i
+  );
+  let amount: number | null = null;
+  if (amountMatch) {
+    const parsed = Number(amountMatch[3].replace(/,/g, ''));
+    if (Number.isFinite(parsed)) amount = parsed;
+  }
+  const currencyCode = amountMatch?.[1]?.toUpperCase();
+  const currencySymbol = amountMatch?.[2];
+  const currency = currencyCode ||
+    (currencySymbol === '$' ? 'USD' : currencySymbol === '€' ? 'EUR' : currencySymbol === '£' ? 'GBP' : currencySymbol === '₹' ? 'INR' : null);
+
+  let paymentStatus: 'PENDING' | 'PAID' | 'REFUNDED' | null = null;
+  const explicitPaymentStatus = combined.match(
+    /\bpayment\s+status(?:\s+is)?\s*[:=]?\s*(PENDING|PAID|REFUNDED)\b/i
+  );
+  if (explicitPaymentStatus) paymentStatus = explicitPaymentStatus[1].toUpperCase() as 'PENDING' | 'PAID' | 'REFUNDED';
+  else if (/refund(ed| has been completed| completed)/i.test(combined)) paymentStatus = 'REFUNDED';
+  else if (/payment\s+(confirmed|received|successful)|paid\s+in\s+full|payment\s+complete/i.test(combined)) paymentStatus = 'PAID';
+  else if (/payment\s+(pending|awaiting)|awaiting\s+payment/i.test(combined)) paymentStatus = 'PENDING';
+
+  return { amount, currency, paymentStatus };
+}
+
+function parseAuthenticationResults(
+  authenticationText: string,
+  receivedSpfText: string,
+  senderEmail: string
+): {
+  spf: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dkim: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dmarc: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  headerFromAlignment: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+} {
+  const getResult = (mechanism: 'spf' | 'dkim' | 'dmarc'): 'PASS' | 'FAIL' | 'NOT_AVAILABLE' => {
+    const re = new RegExp(`\\b${mechanism}\\s*=\\s*(pass|fail|neutral|softfail|temperror|permerror|none)\\b`, 'gi');
+    const matches = Array.from(authenticationText.matchAll(re), (match) => match[1].toLowerCase());
+    if (mechanism === 'spf' && matches.length === 0) {
+      const receivedSpf = receivedSpfText.match(/^\s*(pass|fail|neutral|softfail|temperror|permerror|none)\b/i);
+      if (receivedSpf) matches.push(receivedSpf[1].toLowerCase());
+    }
+    if (matches.length === 0) return 'NOT_AVAILABLE';
+    return matches.every((result) => result === 'pass') ? 'PASS' : 'FAIL';
+  };
+  const headerFrom = authenticationText.match(/\bheader\.from\s*=\s*"?<?([^;>\s"]+)/i)?.[1];
+  const headerFromDomain = headerFrom?.includes('@')
+    ? headerFrom.slice(headerFrom.lastIndexOf('@') + 1).toLowerCase()
+    : headerFrom?.toLowerCase();
+  const senderDomain = senderEmail.includes('@')
+    ? senderEmail.slice(senderEmail.lastIndexOf('@') + 1).toLowerCase()
+    : '';
+  const headerFromAlignment =
+    headerFromDomain && senderDomain
+      ? headerFromDomain === senderDomain
+        ? 'PASS'
+        : 'FAIL'
+      : 'NOT_AVAILABLE';
+  return {
+    spf: getResult('spf'),
+    dkim: getResult('dkim'),
+    dmarc: getResult('dmarc'),
+    headerFromAlignment,
+  };
 }
 
 export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields> {
@@ -127,9 +228,21 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
   const urls = extractUrls(bodyText, htmlBody);
   const orderId = extractOrderId(subject, bodyText);
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText);
+  const claimedEvent = extractClaimedEvent(subject, bodyText);
+  const business = extractBusinessDetails(subject, bodyText);
+  const replyToText = parsed.replyTo?.text || '';
+  const authenticationResults = parsed.headers.get('authentication-results')?.toString() || '';
+  const receivedSpf = parsed.headers.get('received-spf')?.toString() || '';
+  const authenticationText = [authenticationResults, receivedSpf].filter(Boolean).join(' ');
+  const senderEmail = extractSingleEmailAddress(fromText);
+  const auth = parseAuthenticationResults(authenticationResults, receivedSpf, senderEmail);
+  const hasOriginalHeaders =
+    parsed.headers.has('received') ||
+    parsed.headers.has('authentication-results') ||
+    parsed.headers.has('received-spf');
 
   return {
-    senderEmail: extractEmailAddress(fromText),
+    senderEmail,
     recipientEmail: extractEmailAddress(toText),
     subject,
     bodyText,
@@ -137,6 +250,19 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,
+    claimedEvent,
+    emailDate: parsed.date?.toISOString() || null,
+    replyTo: extractEmailAddress(replyToText),
+    authenticationResults: authenticationText,
+    authenticationResultsAvailable: Boolean(authenticationResults),
+    headerFromAlignment: auth.headerFromAlignment,
+    spf: auth.spf,
+    dkim: auth.dkim,
+    dmarc: auth.dmarc,
+    originalHeadersAvailable: hasOriginalHeaders,
+    claimedAmount: business.amount,
+    claimedCurrency: business.currency,
+    claimedPaymentStatus: business.paymentStatus,
   };
 }
 
@@ -147,11 +273,20 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
   let senderEmail = '';
   let recipientEmail = '';
   let subject = '';
+  let emailDate: string | null = null;
+  let replyTo = '';
+  let fromHeaderCount = 0;
+  let authenticationResults = '';
+  let receivedSpfText = '';
+  let authenticationResultsAvailable = false;
+  let receivedHeaderAvailable = false;
+  let originalHeadersAvailable = false;
   let bodyText = normalized;
 
   const headerLines = normalized.split('\n');
   let bodyStartIdx = 0;
   let foundHeader = false;
+  let lastHeaderType: 'authentication-results' | 'received-spf' | 'other' | null = null;
 
   for (let i = 0; i < Math.min(headerLines.length, 30); i++) {
     const line = headerLines[i];
@@ -159,9 +294,20 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
       bodyStartIdx = i + 1;
       break;
     }
+    if (/^[ \t]/.test(line) && foundHeader) {
+      if (lastHeaderType === 'authentication-results') {
+        authenticationResults = `${authenticationResults} ${line.trim()}`;
+      } else if (lastHeaderType === 'received-spf') {
+        receivedSpfText = `${receivedSpfText} ${line.trim()}`;
+      }
+      bodyStartIdx = i + 1;
+      continue;
+    }
     const fromMatch = line.match(/^From\s*:\s*(.+)$/i);
     if (fromMatch) {
-      senderEmail = extractEmailAddress(fromMatch[1]);
+      fromHeaderCount += 1;
+      senderEmail = extractSingleEmailAddress(fromMatch[1]);
+      lastHeaderType = 'other';
       foundHeader = true;
       bodyStartIdx = i + 1;
       continue;
@@ -169,6 +315,7 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     const toMatch = line.match(/^To\s*:\s*(.+)$/i);
     if (toMatch) {
       recipientEmail = extractEmailAddress(toMatch[1]);
+      lastHeaderType = 'other';
       foundHeader = true;
       bodyStartIdx = i + 1;
       continue;
@@ -176,12 +323,56 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     const subMatch = line.match(/^Subject\s*:\s*(.+)$/i);
     if (subMatch) {
       subject = subMatch[1].trim();
+      lastHeaderType = 'other';
       foundHeader = true;
+      bodyStartIdx = i + 1;
+      continue;
+    }
+    const dateMatch = line.match(/^Date\s*:\s*(.+)$/i);
+    if (dateMatch) {
+      const parsedDate = new Date(dateMatch[1].trim());
+      emailDate = Number.isNaN(parsedDate.getTime()) ? null : parsedDate.toISOString();
+      foundHeader = true;
+      originalHeadersAvailable = true;
+      lastHeaderType = 'other';
+      bodyStartIdx = i + 1;
+      continue;
+    }
+    const replyMatch = line.match(/^Reply-To\s*:\s*(.+)$/i);
+    if (replyMatch) {
+      replyTo = extractEmailAddress(replyMatch[1]);
+      foundHeader = true;
+      originalHeadersAvailable = true;
+      lastHeaderType = 'other';
+      bodyStartIdx = i + 1;
+      continue;
+    }
+    const authMatch = line.match(/^(Authentication-Results|Received-SPF)\s*:\s*(.+)$/i);
+    if (authMatch) {
+      if (authMatch[1].toLowerCase() === 'authentication-results') {
+        authenticationResults = `${authenticationResults} ${authMatch[2]}`;
+        authenticationResultsAvailable = true;
+        lastHeaderType = 'authentication-results';
+      } else {
+        receivedSpfText = authMatch[2];
+        lastHeaderType = 'received-spf';
+      }
+      foundHeader = true;
+      originalHeadersAvailable = true;
+      bodyStartIdx = i + 1;
+      continue;
+    }
+    if (/^Received\s*:/i.test(line)) {
+      receivedHeaderAvailable = true;
+      foundHeader = true;
+      lastHeaderType = 'other';
+      originalHeadersAvailable = true;
       bodyStartIdx = i + 1;
       continue;
     }
     if (foundHeader && /^[A-Za-z0-9-]+\s*:/.test(line)) {
       bodyStartIdx = i + 1;
+      lastHeaderType = 'other';
       continue;
     }
     if (!foundHeader && line.trim() !== '') {
@@ -193,9 +384,8 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     bodyText = headerLines.slice(bodyStartIdx).join('\n').trim();
   }
 
-  if (!senderEmail) {
-    const inlineFrom = normalized.match(/\bFrom\s*:\s*([^\n]+)/i);
-    if (inlineFrom) senderEmail = extractEmailAddress(inlineFrom[1]);
+  if (fromHeaderCount > 1) {
+    senderEmail = '';
   }
   if (!recipientEmail) {
     const inlineTo = normalized.match(/\bTo\s*:\s*([^\n]+)/i);
@@ -209,6 +399,13 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
   const urls = extractUrls(normalized);
   const orderId = extractOrderId(subject, bodyText || normalized);
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText || normalized);
+  const claimedEvent = extractClaimedEvent(subject, bodyText || normalized);
+  const business = extractBusinessDetails(subject, bodyText || normalized);
+  const auth = parseAuthenticationResults(authenticationResults, receivedSpfText, senderEmail);
+
+  originalHeadersAvailable =
+    originalHeadersAvailable &&
+    (authenticationResultsAvailable || receivedSpfText.length > 0 || receivedHeaderAvailable);
 
   return {
     senderEmail,
@@ -219,5 +416,18 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,
+    claimedEvent,
+    emailDate,
+    replyTo,
+    authenticationResults: [authenticationResults.trim(), receivedSpfText].filter(Boolean).join(' '),
+    authenticationResultsAvailable,
+    headerFromAlignment: auth.headerFromAlignment,
+    spf: auth.spf,
+    dkim: auth.dkim,
+    dmarc: auth.dmarc,
+    originalHeadersAvailable,
+    claimedAmount: business.amount,
+    claimedCurrency: business.currency,
+    claimedPaymentStatus: business.paymentStatus,
   };
 }

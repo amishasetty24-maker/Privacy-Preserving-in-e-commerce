@@ -5,6 +5,7 @@ import { ecommerceDb } from '../database/ecommerceDb.ts';
 export type OrderStatus =
   | 'ORDER_PLACED'
   | 'PAYMENT_CONFIRMED'
+  | 'PROCESSING'
   | 'SHIPPED'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
@@ -25,6 +26,7 @@ export interface SendOrderEmailInput {
   totalAmount: number;
   items: OrderEmailItem[];
   shippingAddress: string;
+  demoOnly?: boolean;
 }
 
 export interface SmtpStatusSummary {
@@ -61,6 +63,11 @@ const STATUS_DESCRIPTIONS: Record<
     subjectTag: 'Payment Confirmed',
     headline: 'Your payment has been confirmed.',
     summary: 'Thank you for your payment. Our studio team is preparing your items for dispatch.',
+  },
+  PROCESSING: {
+    subjectTag: 'Order Processing',
+    headline: 'Your order is being prepared.',
+    summary: 'Our studio team is processing your order before dispatch.',
   },
   SHIPPED: {
     subjectTag: 'Order Shipped',
@@ -106,7 +113,6 @@ function sanitizeSmtpError(err: unknown): string {
   }
   return msg;
 }
-
 function createRealSmtpTransporter() {
   return nodemailer.createTransport({
     host: env.smtpHost,
@@ -116,9 +122,9 @@ function createRealSmtpTransporter() {
       user: env.smtpUser,
       pass: env.smtpPass,
     },
-    connectionTimeout: 12000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000,
+    connectionTimeout: 30000,
+    greetingTimeout: 20000,
+    socketTimeout: 30000,
   });
 }
 
@@ -251,7 +257,14 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
 }> {
   const meta = STATUS_DESCRIPTIONS[input.orderStatus];
   const trackingUrl = `${env.appUrl}/?app=ecommerce&track=${encodeURIComponent(input.orderId)}`;
-  const subject = `[Kanso Goods] ${meta.subjectTag} — Order ${input.orderId}`;
+  const demoLabel = input.demoOnly ? '[DEMO SIMULATION] ' : '';
+  const subject = `${demoLabel}[Kanso Goods] ${meta.subjectTag} — Order ${input.orderId}`;
+  const headline = input.demoOnly
+    ? `Demo status update: ${input.orderStatus} (simulation only).`
+    : meta.headline;
+  const summary = input.demoOnly
+    ? 'This is a demonstration of the order tracking workflow. No package has been shipped or delivered.'
+    : meta.summary;
 
   const itemLinesText = input.items
     .map(
@@ -263,8 +276,8 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
   const bodyText = [
     `Hello ${input.customerName},`,
     ``,
-    `${meta.headline}`,
-    `${meta.summary}`,
+    `${headline}`,
+    `${summary}`,
     ``,
     `Website: Kanso Goods`,
     `Order ID: ${input.orderId}`,
@@ -293,9 +306,9 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
   const bodyHtml = `
     <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#18181b;line-height:1.5;">
       <h2 style="margin-bottom:4px;">Kanso Goods</h2>
-      <p style="color:#52525b;margin-top:0;">${escapeHtml(meta.headline)}</p>
+      <p style="color:#52525b;margin-top:0;">${escapeHtml(headline)}</p>
       <p>Hello ${escapeHtml(input.customerName)},</p>
-      <p>${escapeHtml(meta.summary)}</p>
+      <p>${escapeHtml(summary)}</p>
       <div style="background:#f4f4f5;padding:14px 16px;border-radius:6px;margin:16px 0;">
         <p style="margin:4px 0;"><strong>Order ID:</strong> ${escapeHtml(input.orderId)}</p>
         <p style="margin:4px 0;"><strong>Current Order Status:</strong> ${escapeHtml(input.orderStatus)}</p>
@@ -327,7 +340,6 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
     deliveryMode = 'smtp';
     const transporter = createRealSmtpTransporter();
     try {
-      await transporter.verify();
       const info = await transporter.sendMail({
         from: env.smtpFrom,
         to: input.customerEmail,

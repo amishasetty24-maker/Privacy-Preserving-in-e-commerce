@@ -343,7 +343,7 @@ phishingRouter.post('/auth/google', authRateLimiter, async (req, res) => {
   res.json({ token, user: userRow });
 });
 
-phishingRouter.get('/admin/config-status', (_req, res) => {
+phishingRouter.get('/admin/config-status', requirePhishingAdmin, (_req, res) => {
   const row = phishingDb
     .prepare('SELECT id, role, password_hash FROM users WHERE email = ?')
     .get(env.phishingAdminEmail) as
@@ -459,6 +459,7 @@ phishingRouter.post('/analyze', requirePhishingAuth, analysisRateLimiter, async 
     parsed,
     authenticatedCustomerEmail: req.user!.email,
     authenticatedUserId: req.user!.id,
+    authenticatedUserRole: req.user!.role,
     sourceType: 'pasted_text',
     ipAddress: req.ip || '',
   });
@@ -491,6 +492,7 @@ phishingRouter.post(
         parsed,
         authenticatedCustomerEmail: req.user!.email,
         authenticatedUserId: req.user!.id,
+        authenticatedUserRole: req.user!.role,
         sourceType: 'eml_upload',
         ipAddress: req.ip || '',
       });

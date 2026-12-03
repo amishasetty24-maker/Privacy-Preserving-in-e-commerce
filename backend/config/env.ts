@@ -1,4 +1,8 @@
 import dotenv from 'dotenv';
+import {
+  AUTHORIZED_KANSO_SENDER,
+  isAuthorizedKansoSender,
+} from '../../shared/officialSender.ts';
 
 dotenv.config();
 
@@ -33,11 +37,30 @@ const smtpPort = Number(cleanEnvValue(process.env.SMTP_PORT) || 587);
 const smtpSecureEnv = cleanEnvValue(process.env.SMTP_SECURE).toLowerCase();
 const smtpSecure =
   smtpSecureEnv === 'true' ? true : smtpSecureEnv === 'false' ? false : smtpPort === 465;
+const demoTrackingIntervalSeconds = Number(process.env.DEMO_TRACKING_INTERVAL_SECONDS || 30);
+const configuredSmtpFrom = cleanEnvValue(process.env.SMTP_FROM);
+const configuredSmtpFromAddresses =
+  configuredSmtpFrom.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+const configuredSmtpFromAuthorized =
+  configuredSmtpFromAddresses.length === 1 &&
+  isAuthorizedKansoSender(configuredSmtpFromAddresses[0]);
+if (configuredSmtpFrom && !configuredSmtpFromAuthorized) {
+  console.warn(
+    `Ignoring SMTP_FROM because it must use the authorized Kanso Goods sender ${AUTHORIZED_KANSO_SENDER}.`
+  );
+}
+const smtpFrom = configuredSmtpFromAuthorized
+  ? configuredSmtpFrom
+  : `Kanso Goods <${AUTHORIZED_KANSO_SENDER}>`;
 
 export const env = {
   port,
   appUrl,
   nodeEnv: process.env.NODE_ENV || 'development',
+  demoTrackingIntervalMs:
+    Number.isInteger(demoTrackingIntervalSeconds) && demoTrackingIntervalSeconds > 0
+      ? demoTrackingIntervalSeconds * 1000
+      : 30_000,
 
   // Separate secrets per application for strict isolation
   jwtSecretEcommerce:
@@ -66,7 +89,7 @@ export const env = {
   smtpSecure,
   smtpUser: cleanEnvValue(process.env.SMTP_USER),
   smtpPass: normalizeSmtpPassword(process.env.SMTP_PASS, smtpHost),
-  smtpFrom: cleanEnvValue(process.env.SMTP_FROM) || 'Kanso Goods <orders@kansogoods.com>',
+  smtpFrom,
 
   get smtpConfigured(): boolean {
     return Boolean(this.smtpHost && this.smtpUser && this.smtpPass);

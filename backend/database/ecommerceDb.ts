@@ -49,6 +49,7 @@ ecommerceDb.exec(`
     status TEXT NOT NULL CHECK(status IN (
       'ORDER_PLACED',
       'PAYMENT_CONFIRMED',
+      'PROCESSING',
       'SHIPPED',
       'OUT_FOR_DELIVERY',
       'DELIVERED',
@@ -96,6 +97,80 @@ ecommerceDb.exec(`
     details TEXT NOT NULL,
     ip_address TEXT DEFAULT '',
     created_at TEXT NOT NULL
+  );
+`);
+
+function migrateOrderStatusConstraint(): void {
+  const schema = ecommerceDb
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'orders'")
+    .get() as { sql: string } | undefined;
+  if (!schema?.sql || schema.sql.includes("'PROCESSING'")) return;
+
+  ecommerceDb.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    ecommerceDb.exec('BEGIN IMMEDIATE;');
+    ecommerceDb.exec(`
+      CREATE TABLE orders_with_processing (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        customer_name TEXT NOT NULL,
+        customer_email TEXT NOT NULL,
+        shipping_address TEXT NOT NULL,
+        total_amount REAL NOT NULL,
+        status TEXT NOT NULL CHECK(status IN (
+          'ORDER_PLACED',
+          'PAYMENT_CONFIRMED',
+          'PROCESSING',
+          'SHIPPED',
+          'OUT_FOR_DELIVERY',
+          'DELIVERED',
+          'CANCELLED'
+        )),
+        payment_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(payment_status IN ('PENDING', 'PAID', 'REFUNDED')),
+        payment_method TEXT NOT NULL DEFAULT 'Card',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id)
+      );
+      INSERT INTO orders_with_processing
+        (id, user_id, customer_name, customer_email, shipping_address, total_amount, status,
+         payment_status, payment_method, created_at, updated_at)
+      SELECT id, user_id, customer_name, customer_email, shipping_address, total_amount, status,
+             payment_status, payment_method, created_at, updated_at
+      FROM orders;
+      DROP TABLE orders;
+      ALTER TABLE orders_with_processing RENAME TO orders;
+      COMMIT;
+    `);
+  } catch (error) {
+    ecommerceDb.exec('ROLLBACK;');
+    throw error;
+  } finally {
+    ecommerceDb.exec('PRAGMA foreign_keys = ON;');
+  }
+}
+
+migrateOrderStatusConstraint();
+
+ecommerceDb.exec(`
+  CREATE TABLE IF NOT EXISTS test_order_progressions (
+    order_id TEXT PRIMARY KEY,
+    expected_status TEXT NOT NULL,
+    next_status TEXT NOT NULL CHECK(next_status IN ('PROCESSING', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED')),
+    scheduled_at INTEGER NOT NULL,
+    interval_ms INTEGER NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+  );
+`);
+
+ecommerceDb.exec(`
+  CREATE TABLE IF NOT EXISTS order_status_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payment_status TEXT NOT NULL DEFAULT 'PENDING',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
   );
 `);
 

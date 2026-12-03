@@ -1,6 +1,7 @@
 export type OrderStatus =
   | 'ORDER_PLACED'
   | 'PAYMENT_CONFIRMED'
+  | 'PROCESSING'
   | 'SHIPPED'
   | 'OUT_FOR_DELIVERY'
   | 'DELIVERED'
@@ -55,6 +56,8 @@ export interface Order {
   created_at: string;
   updated_at: string;
   items: OrderItem[];
+  demo_eligible?: boolean;
+  demo_progression_scheduled?: boolean;
 }
 
 export interface EmailNotificationLog {
@@ -86,7 +89,9 @@ export type FinalVerdict = 'VERIFIED' | 'SUSPICIOUS' | 'UNVERIFIED';
 
 export interface PhishingAnalysisResult {
   final_result: FinalVerdict;
+  classification_explanation?: string;
   reasons: string[];
+  ai_explanation: string;
   extracted: {
     sender_email: string;
     recipient_email: string;
@@ -96,11 +101,25 @@ export interface PhishingAnalysisResult {
     order_id: string | null;
     claimed_status: string | null;
     claimed_status_raw: string | null;
+    claimed_event: string | null;
+    email_date: string | null;
+    reply_to: string;
+    claimed_amount: number | null;
+    claimed_currency: string | null;
+    claimed_payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
   };
   checks: {
     sender_verification: {
       sender_email: string;
+      authorized_sender?: string;
       trusted: boolean;
+      exact_authorized_sender: boolean;
+      original_headers_available: boolean;
+      authentication_results_available?: boolean;
+      header_from_alignment?: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+      spf: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+      dkim: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+      dmarc: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
       organization_name: string | null;
       explanation: string;
     };
@@ -111,6 +130,7 @@ export interface PhishingAnalysisResult {
       phishing_probability: number | null;
       explanation: string;
       top_signals: Array<{ term: string; weight: number; direction: 'phishing' | 'legitimate' }>;
+      decision_threshold: number | null;
     };
     url_analysis: {
       total_urls: number;
@@ -123,15 +143,33 @@ export interface PhishingAnalysisResult {
       }>;
       summary: string;
     };
+    content_analysis?: {
+      suspicious_indicators: string[];
+    };
     order_verification: {
       checked: boolean;
       api_available: boolean;
       order_id: string | null;
+      order_exists?: boolean | null;
       order_found: boolean | null;
+      ownership_mismatch?: boolean;
       actual_status: string | null;
       claimed_status: string | null;
+      claimed_event?: string | null;
       status_matches: boolean | null;
       ownership_verified: boolean | null;
+      payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+      claimed_payment_status?: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+      payment_status_matches?: boolean | null;
+      actual_amount: number | null;
+      actual_currency?: string | null;
+      amount_matches: boolean | null;
+      historical_statuses: Array<{
+        status: string;
+        payment_status?: string | null;
+        timestamp: string;
+      }>;
+      historical_event_match: boolean | null;
       explanation: string;
     };
   };
@@ -180,6 +218,13 @@ export interface MlModelInfo {
     f1_score: number;
     confusion_matrix: number[][];
   };
+  calibration?: {
+    method: string;
+    slope: number;
+    intercept: number;
+    threshold_validation_f1: number;
+  };
+  phishing_threshold?: number;
 }
 
 export interface SmtpStatusSummary {

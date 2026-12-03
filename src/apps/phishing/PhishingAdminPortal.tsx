@@ -190,23 +190,29 @@ export const PhishingAdminPortal: React.FC<{
   const [configStatus, setConfigStatus] = useState<{
     admin_email: string;
     password_configured: boolean;
+    email_secret_set?: boolean;
     password_secret_set?: boolean;
     password_secret_min_len_ok?: boolean;
+    db_account_exists?: boolean;
+    db_role?: string | null;
     env_matches_db_hash?: boolean;
   } | null>(null);
 
   useEffect(() => {
-    if (!adminUser || adminUser.role !== 'admin') {
+    if (adminUser?.role === 'admin') {
       phishingApi
         .get<{
           admin_email: string;
           password_configured: boolean;
+          email_secret_set?: boolean;
           password_secret_set?: boolean;
           password_secret_min_len_ok?: boolean;
+          db_account_exists?: boolean;
+          db_role?: string | null;
           env_matches_db_hash?: boolean;
-        }>('/admin/config-status')
+        }>('/admin/config-status', true)
         .then(setConfigStatus)
-        .catch(() => {});
+        .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Unable to load admin configuration.'));
     }
   }, [adminUser]);
 
@@ -222,52 +228,6 @@ export const PhishingAdminPortal: React.FC<{
             Restricted to provisioned security administrators. Standard customer accounts cannot
             elevate privileges.
           </p>
-
-          {configStatus && !configStatus.password_configured && (
-            <div className="mb-4 p-3.5 rounded-lg bg-amber-950/60 border border-amber-700 text-xs text-amber-200 leading-relaxed">
-              Admin password not configured yet. Set{' '}
-              <span className="font-mono-data font-semibold">PHISHING_ADMIN_PASSWORD</span>{' '}
-              privately in AI Studio Secrets (or run{' '}
-              <span className="font-mono-data">npm run setup:admin-passwords</span>) and restart the
-              server.
-            </div>
-          )}
-
-          {configStatus && configStatus.password_configured && configStatus.password_secret_set === false && (
-            <div className="mb-4 p-3.5 rounded-lg bg-amber-950/60 border border-amber-700 text-xs text-amber-200 leading-relaxed">
-              <span className="font-mono-data font-semibold">PHISHING_ADMIN_PASSWORD</span> is not
-              set in runtime environment secrets. The database still holds an older password hash.
-            </div>
-          )}
-
-          {configStatus &&
-            configStatus.password_secret_set &&
-            configStatus.password_secret_min_len_ok === false && (
-              <div className="mb-4 p-3.5 rounded-lg bg-amber-950/60 border border-amber-700 text-xs text-amber-200 leading-relaxed">
-                Notice: The active{' '}
-                <span className="font-mono-data font-semibold">PHISHING_ADMIN_PASSWORD</span> secret
-                in AI Studio Secrets is shorter than 8 characters. Use that exact secret to sign in,
-                or update it to 8+ characters in AI Studio Secrets and restart the server.
-              </div>
-            )}
-
-          {configStatus && (
-            <div className="mb-4 px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300 flex items-center justify-between gap-2">
-              <span className="truncate">
-                Configured Admin:{' '}
-                <span className="font-mono-data font-medium text-slate-100">
-                  {configStatus.admin_email}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setEmail(configStatus.admin_email)}
-                className="text-sky-400 hover:underline font-medium whitespace-nowrap shrink-0"
-              >
-                Use Email
-              </button>
-            </div>
-          )}
 
           {authError && (
             <div className="mb-4 p-3 rounded-lg bg-red-950/60 border border-red-800 text-sm text-red-200">
@@ -285,7 +245,7 @@ export const PhishingAdminPortal: React.FC<{
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder={configStatus?.admin_email || 'secadmin@aegismail.io'}
+                placeholder="Admin email"
                 className="w-full px-3.5 py-2.5 text-sm bg-slate-900 border border-slate-700 text-slate-100 rounded-lg focus:outline-none focus:border-sky-500"
               />
             </div>
@@ -310,13 +270,6 @@ export const PhishingAdminPortal: React.FC<{
           </form>
 
           <div className="mt-6 pt-5 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-            <button
-              type="button"
-              onClick={() => setEmail(configStatus?.admin_email || 'secadmin@aegismail.io')}
-              className="text-sky-400 hover:underline font-medium"
-            >
-              Use Admin Email
-            </button>
             <button type="button" onClick={onBackToUserPortal} className="hover:text-slate-200">
               Back to Analyzer
             </button>
@@ -347,6 +300,31 @@ export const PhishingAdminPortal: React.FC<{
           </button>
         </div>
       </div>
+
+      {configStatus && (
+        <div className="mt-5 p-3.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-300">
+          <div className="flex flex-wrap justify-between gap-2">
+            <span>
+              Configured administrator:{' '}
+              <span className="font-mono-data font-medium text-slate-100">
+                {configStatus.admin_email}
+              </span>
+            </span>
+            <span>
+              Password configuration:{' '}
+              {!configStatus.password_configured
+                ? 'not configured'
+                : configStatus.password_secret_set === false
+                  ? 'runtime secret missing'
+                  : configStatus.env_matches_db_hash === false
+                    ? 'runtime secret does not match stored password'
+                    : configStatus.password_secret_min_len_ok === false
+                      ? 'secret is shorter than recommended'
+                      : 'configured'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* 5 KPI Cards */}
       {stats && (

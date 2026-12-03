@@ -1,6 +1,12 @@
 import { env } from '../config/env.ts';
 import { phishingDb } from '../database/phishingDb.ts';
 import { logPhishingSecurityEvent } from '../middleware/securityLogger.ts';
+import {
+  AUTHORIZED_KANSO_SENDER,
+  classifyEmailEvidence,
+  detectContentRiskIndicators,
+  isAuthorizedKansoSender,
+} from './classification.ts';
 import type { ParsedEmailFields } from './emailAnalyzerService.ts';
 import { predictEmailWithMl, type MlPredictionResult } from './mlInferenceService.ts';
 import { analyzeExtractedUrls, type UrlAnalysisReport } from './urlAnalyzerService.ts';
@@ -11,24 +17,49 @@ export interface OrderVerificationResult {
   checked: boolean;
   api_available: boolean;
   order_id: string | null;
+  order_exists: boolean | null;
   order_found: boolean | null;
+  ownership_mismatch: boolean;
   actual_status: string | null;
   claimed_status: string | null;
+  claimed_event: string | null;
   status_matches: boolean | null;
   ownership_verified: boolean | null;
+  payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+  claimed_payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+  payment_status_matches: boolean | null;
+  actual_amount: number | null;
+  actual_currency: string | null;
+  amount_matches: boolean | null;
+  historical_statuses: Array<{
+    status: string;
+    payment_status?: string | null;
+    timestamp: string;
+  }>;
+  historical_event_match: boolean | null;
   explanation: string;
 }
 
 export interface SenderVerificationResult {
   sender_email: string;
+  authorized_sender: string;
   trusted: boolean;
+  exact_authorized_sender: boolean;
+  original_headers_available: boolean;
+  authentication_results_available: boolean;
+  header_from_alignment: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  spf: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dkim: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
+  dmarc: 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
   organization_name: string | null;
   explanation: string;
 }
 
 export interface FullPhishingAnalysisResult {
   final_result: FinalVerdict;
+  classification_explanation: string;
   reasons: string[];
+  ai_explanation: string;
   extracted: {
     sender_email: string;
     recipient_email: string;
@@ -38,11 +69,20 @@ export interface FullPhishingAnalysisResult {
     order_id: string | null;
     claimed_status: string | null;
     claimed_status_raw: string | null;
+    claimed_event: string | null;
+    email_date: string | null;
+    reply_to: string;
+    claimed_amount: number | null;
+    claimed_currency: string | null;
+    claimed_payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
   };
   checks: {
     sender_verification: SenderVerificationResult;
     ml_analysis: MlPredictionResult;
     url_analysis: UrlAnalysisReport;
+    content_analysis: {
+      suspicious_indicators: string[];
+    };
     order_verification: OrderVerificationResult;
   };
 }
@@ -50,7 +90,12 @@ export interface FullPhishingAnalysisResult {
 async function verifyOrderViaEcommerceApi(
   orderId: string,
   claimedStatus: string | null,
-  customerEmail: string
+  claimedEvent: string | null,
+  claimedAmount: number | null,
+  claimedCurrency: string | null,
+  claimedPaymentStatus: 'PENDING' | 'PAID' | 'REFUNDED' | null,
+  customerEmail: string,
+  requesterRole: 'customer' | 'admin'
 ): Promise<OrderVerificationResult> {
   const verifyEndpoint = `http://127.0.0.1:${env.port}/api/verify-order`;
 
@@ -64,7 +109,12 @@ async function verifyOrderViaEcommerceApi(
       body: JSON.stringify({
         order_id: orderId,
         claimed_status: claimedStatus,
-        customer_email: customerEmail,
+        claimed_event: claimedEvent,
+        requester_email: customerEmail,
+        requester_role: requesterRole,
+        claimed_amount: claimedAmount,
+        claimed_currency: claimedCurrency,
+        claimed_payment_status: claimedPaymentStatus,
       }),
     });
 
@@ -73,47 +123,120 @@ async function verifyOrderViaEcommerceApi(
         checked: true,
         api_available: false,
         order_id: orderId,
+        order_exists: null,
         order_found: null,
+        ownership_mismatch: false,
         actual_status: null,
         claimed_status: claimedStatus,
+        claimed_event: claimedEvent,
         status_matches: null,
         ownership_verified: null,
+        payment_status: null,
+        claimed_payment_status: claimedPaymentStatus,
+        payment_status_matches: null,
+        actual_amount: null,
+        actual_currency: null,
+        amount_matches: null,
+        historical_statuses: [],
+        historical_event_match: null,
         explanation: `E-commerce order verification service returned HTTP ${response.status}.`,
       };
     }
 
     const data = (await response.json()) as {
       order_found: boolean;
+      order_exists?: boolean;
+      ownership_mismatch?: boolean;
       actual_status: string | null;
       status_matches: boolean | null;
+      historical_event_match?: boolean | null;
       ownership_verified?: boolean;
+      payment_status?: 'PENDING' | 'PAID' | 'REFUNDED';
+      payment_status_matches?: boolean | null;
+      total_amount?: number;
+      currency?: string;
+      amount_matches?: boolean | null;
+      historical_statuses?: Array<{
+        status: string;
+        payment_status?: string | null;
+        timestamp: string;
+      }>;
     };
+
+    if (data.ownership_mismatch) {
+      return {
+        checked: true,
+        api_available: true,
+        order_id: orderId,
+        order_exists: true,
+        order_found: true,
+        ownership_mismatch: true,
+        actual_status: null,
+        claimed_status: claimedStatus,
+        claimed_event: claimedEvent,
+        status_matches: null,
+        ownership_verified: false,
+        payment_status: null,
+        claimed_payment_status: claimedPaymentStatus,
+        payment_status_matches: null,
+        actual_amount: null,
+        actual_currency: null,
+        amount_matches: null,
+        historical_statuses: [],
+        historical_event_match: null,
+        explanation: `Order ${orderId} exists in Kanso Goods, but it does not belong to the signed-in customer account. Sign in with the Kanso Goods account that owns this order. No order details were disclosed.`,
+      };
+    }
+
+    const historicalEventMatch = data.historical_event_match ?? data.status_matches;
 
     if (!data.order_found) {
       return {
         checked: true,
         api_available: true,
         order_id: orderId,
+        order_exists: data.order_exists ?? false,
         order_found: false,
+        ownership_mismatch: false,
         actual_status: null,
         claimed_status: claimedStatus,
+        claimed_event: claimedEvent,
         status_matches: null,
         ownership_verified: false,
+        payment_status: null,
+        claimed_payment_status: claimedPaymentStatus,
+        payment_status_matches: null,
+        actual_amount: null,
+        actual_currency: null,
+        amount_matches: null,
+        historical_statuses: [],
+        historical_event_match: null,
         explanation: `Order ID ${orderId} was not found for your account in Kanso Goods records.`,
       };
     }
 
-    if (claimedStatus && data.status_matches === false) {
+    if (claimedEvent && historicalEventMatch === false) {
       return {
         checked: true,
         api_available: true,
         order_id: orderId,
+        order_exists: true,
         order_found: true,
+        ownership_mismatch: false,
         actual_status: data.actual_status,
         claimed_status: claimedStatus,
+        claimed_event: claimedEvent,
         status_matches: false,
         ownership_verified: true,
-        explanation: `The email claims order ${orderId} status is ${claimedStatus}, but the actual e-commerce order status is ${data.actual_status}. The information does not match.`,
+        payment_status: data.payment_status || null,
+        claimed_payment_status: claimedPaymentStatus,
+        payment_status_matches: data.payment_status_matches ?? null,
+        actual_amount: typeof data.total_amount === 'number' ? data.total_amount : null,
+        actual_currency: data.currency || null,
+        amount_matches: data.amount_matches ?? null,
+        historical_statuses: data.historical_statuses || [],
+        historical_event_match: historicalEventMatch,
+        explanation: `The email claims event ${claimedEvent}, but that event is not supported by the order status history (current status: ${data.actual_status}).`,
       };
     }
 
@@ -121,13 +244,24 @@ async function verifyOrderViaEcommerceApi(
       checked: true,
       api_available: true,
       order_id: orderId,
+      order_exists: true,
       order_found: true,
+      ownership_mismatch: false,
       actual_status: data.actual_status,
       claimed_status: claimedStatus,
-      status_matches: claimedStatus ? data.status_matches : null,
+      claimed_event: claimedEvent,
+      status_matches: claimedEvent ? historicalEventMatch : null,
       ownership_verified: true,
-      explanation: claimedStatus
-        ? `Order ${orderId} exists on your account and its actual status (${data.actual_status}) matches the email claim.`
+      payment_status: data.payment_status || null,
+      claimed_payment_status: claimedPaymentStatus,
+      payment_status_matches: data.payment_status_matches ?? null,
+      actual_amount: typeof data.total_amount === 'number' ? data.total_amount : null,
+      actual_currency: data.currency || null,
+      amount_matches: data.amount_matches ?? null,
+      historical_statuses: data.historical_statuses || [],
+      historical_event_match: claimedEvent ? historicalEventMatch : null,
+      explanation: claimedEvent
+        ? `Order ${orderId} exists on your account; claimed event ${claimedEvent} is supported by its status history (current status: ${data.actual_status}).`
         : `Order ${orderId} exists on your account (actual status: ${data.actual_status}), though no specific status change claim was detected in the email.`,
     };
   } catch (err) {
@@ -135,11 +269,22 @@ async function verifyOrderViaEcommerceApi(
       checked: true,
       api_available: false,
       order_id: orderId,
+      order_exists: null,
       order_found: null,
+      ownership_mismatch: false,
       actual_status: null,
       claimed_status: claimedStatus,
+      claimed_event: claimedEvent,
       status_matches: null,
       ownership_verified: null,
+      payment_status: null,
+      claimed_payment_status: claimedPaymentStatus,
+      payment_status_matches: null,
+      actual_amount: null,
+      actual_currency: null,
+      amount_matches: null,
+      historical_statuses: [],
+      historical_event_match: null,
       explanation:
         err instanceof Error
           ? `E-commerce verification service unreachable (${err.message}).`
@@ -152,43 +297,80 @@ export async function runFourCheckPhishingAnalysis(params: {
   parsed: ParsedEmailFields;
   authenticatedCustomerEmail: string;
   authenticatedUserId: number;
+  authenticatedUserRole: 'customer' | 'admin';
   sourceType: 'pasted_text' | 'eml_upload';
   ipAddress: string;
 }): Promise<FullPhishingAnalysisResult> {
-  const { parsed, authenticatedCustomerEmail, authenticatedUserId, sourceType, ipAddress } = params;
+  const {
+    parsed,
+    authenticatedCustomerEmail,
+    authenticatedUserId,
+    authenticatedUserRole,
+    sourceType,
+    ipAddress,
+  } = params;
 
   // Check A: Machine Learning Analysis (TF-IDF + Logistic Regression)
   const mlAnalysis = predictEmailWithMl(parsed.subject, parsed.bodyText);
 
-  // Check B: Sender Verification (Trusted Sender DB)
+  // Check B: Exact sender identity and reported authentication evidence
   let senderVerification: SenderVerificationResult;
+  const authorizedSender = AUTHORIZED_KANSO_SENDER;
+  const exactMatch = isAuthorizedKansoSender(parsed.senderEmail);
+  const authenticationPassed =
+    parsed.originalHeadersAvailable &&
+    parsed.authenticationResultsAvailable &&
+    parsed.spf === 'PASS' &&
+    parsed.dkim === 'PASS' &&
+    parsed.dmarc === 'PASS' &&
+    parsed.headerFromAlignment === 'PASS';
   if (!parsed.senderEmail) {
     senderVerification = {
       sender_email: '',
+      authorized_sender: authorizedSender,
       trusted: false,
+      exact_authorized_sender: false,
+      original_headers_available: parsed.originalHeadersAvailable,
+      authentication_results_available: parsed.authenticationResultsAvailable,
+      header_from_alignment: parsed.headerFromAlignment,
+      spf: parsed.spf,
+      dkim: parsed.dkim,
+      dmarc: parsed.dmarc,
       organization_name: null,
-      explanation: 'No sender email address could be extracted from the submitted email.',
+      explanation: `No single sender address could be extracted. The authorized sender is ${authorizedSender}.`,
     };
   } else {
-    const trustedRow = phishingDb
-      .prepare('SELECT email_address, organization_name FROM trusted_senders WHERE lower(email_address) = ?')
-      .get(parsed.senderEmail.toLowerCase()) as
-      | { email_address: string; organization_name: string }
-      | undefined;
-
-    if (trustedRow) {
+    if (exactMatch) {
       senderVerification = {
         sender_email: parsed.senderEmail,
-        trusted: true,
-        organization_name: trustedRow.organization_name,
-        explanation: `Sender ${parsed.senderEmail} matches approved trusted sender (${trustedRow.organization_name}).`,
+        authorized_sender: authorizedSender,
+        trusted: authenticationPassed,
+        exact_authorized_sender: true,
+        original_headers_available: parsed.originalHeadersAvailable,
+        authentication_results_available: parsed.authenticationResultsAvailable,
+        header_from_alignment: parsed.headerFromAlignment,
+        spf: parsed.spf,
+        dkim: parsed.dkim,
+        dmarc: parsed.dmarc,
+        organization_name: 'Kanso Goods',
+        explanation: authenticationPassed
+          ? `The visible From address exactly matches ${authorizedSender}; available Authentication-Results report SPF, DKIM, DMARC, and Header From alignment as passing.`
+          : `The visible From address exactly matches ${authorizedSender}, but authentication is incomplete or failed. A matching visible address alone does not establish genuine delivery.`,
       };
     } else {
       senderVerification = {
         sender_email: parsed.senderEmail,
+        authorized_sender: authorizedSender,
         trusted: false,
+        exact_authorized_sender: false,
+        original_headers_available: parsed.originalHeadersAvailable,
+        authentication_results_available: parsed.authenticationResultsAvailable,
+        header_from_alignment: parsed.headerFromAlignment,
+        spf: parsed.spf,
+        dkim: parsed.dkim,
+        dmarc: parsed.dmarc,
         organization_name: null,
-        explanation: `Sender ${parsed.senderEmail} is not in the approved trusted senders list. Unknown senders are not automatically malicious, but require caution.`,
+        explanation: `Received sender ${parsed.senderEmail} does not exactly match the authorized Kanso Goods sender ${authorizedSender}.`,
       };
     }
   }
@@ -202,145 +384,71 @@ export async function runFourCheckPhishingAnalysis(params: {
     orderVerification = await verifyOrderViaEcommerceApi(
       parsed.orderId,
       parsed.claimedStatus,
-      authenticatedCustomerEmail
+      parsed.claimedEvent,
+      parsed.claimedAmount,
+      parsed.claimedCurrency,
+      parsed.claimedPaymentStatus,
+      authenticatedCustomerEmail,
+      authenticatedUserRole
     );
   } else {
     orderVerification = {
       checked: false,
       api_available: true,
       order_id: null,
+      order_exists: null,
       order_found: null,
+      ownership_mismatch: false,
       actual_status: null,
       claimed_status: parsed.claimedStatus,
+      claimed_event: parsed.claimedEvent,
       status_matches: null,
       ownership_verified: null,
+      payment_status: null,
+      claimed_payment_status: parsed.claimedPaymentStatus,
+      payment_status_matches: null,
+      actual_amount: null,
+      actual_currency: null,
+      amount_matches: null,
+      historical_statuses: [],
+      historical_event_match: null,
       explanation: 'No order ID was found in the email to verify against e-commerce records.',
     };
   }
 
-  // =========================================================================
-  // Final Decision Rules (Strictly adhering to Section 6 specification)
-  // =========================================================================
-  const reasons: string[] = [];
-  let finalResult: FinalVerdict;
-
-  const bodyLower = `${parsed.subject} ${parsed.bodyText}`.toLowerCase();
-  const hasCredentialOrUrgencyLure =
-    /(verify your account|account suspend|credit card|password|login-check|penalty fee|immediately to avoid|confirm your identity|social security)/i.test(
-      bodyLower
-    );
-
-  const hasOrderMismatch =
-    orderVerification.checked &&
-    orderVerification.api_available &&
-    orderVerification.order_found === true &&
-    orderVerification.status_matches === false;
-
-  const hasStrongPhishingMl =
-    mlAnalysis.model_ready &&
-    mlAnalysis.prediction === 'PHISHING' &&
-    (mlAnalysis.phishing_probability ?? 0) >= 0.78;
-
-  const hasImpersonationEvidence =
-    !senderVerification.trusted &&
-    Boolean(parsed.orderId) &&
-    (bodyLower.includes('kanso goods') || bodyLower.includes('ord-kg-'));
-
-  const hasStrongMaliciousIndicators =
-    hasOrderMismatch ||
-    urlAnalysis.overall_risk === 'DANGEROUS' ||
-    (urlAnalysis.overall_risk === 'SUSPICIOUS' && (hasStrongPhishingMl || !senderVerification.trusted || hasCredentialOrUrgencyLure)) ||
-    (hasStrongPhishingMl && (!senderVerification.trusted || hasCredentialOrUrgencyLure)) ||
-    (hasImpersonationEvidence && (hasStrongPhishingMl || urlAnalysis.overall_risk === 'SUSPICIOUS'));
-
-  if (hasOrderMismatch) {
-    finalResult = 'SUSPICIOUS';
-    reasons.push(
-      `SUSPICIOUS: The email claims that order ${orderVerification.order_id} is ${orderVerification.claimed_status}, but the actual e-commerce order status is ${orderVerification.actual_status}. The information does not match.`
-    );
-  } else if (hasStrongMaliciousIndicators) {
-    finalResult = 'SUSPICIOUS';
-    if (urlAnalysis.overall_risk === 'DANGEROUS') {
-      reasons.push('SUSPICIOUS: Dangerous or deceptive URL(s) detected inside the email.');
-    } else if (urlAnalysis.overall_risk === 'SUSPICIOUS') {
-      reasons.push('SUSPICIOUS: Suspicious URL characteristics combined with phishing indicators.');
-    }
-    if (hasCredentialOrUrgencyLure && hasStrongPhishingMl) {
-      reasons.push(
-        'SUSPICIOUS: Email contains credential-harvesting or urgent threat phrasing flagged by the ML phishing classifier.'
-      );
-    } else if (hasStrongPhishingMl && !senderVerification.trusted) {
-      reasons.push(
-        `SUSPICIOUS: The trained ML classifier flagged strong phishing language (${((mlAnalysis.phishing_probability ?? 0) * 100).toFixed(1)}% phishing probability) from an untrusted sender.`
-      );
-    }
-    if (hasImpersonationEvidence) {
-      reasons.push(
-        'SUSPICIOUS: The email references Kanso Goods order details from an unapproved sender with phishing indicators.'
-      );
-    }
-  } else {
-    // Not immediately SUSPICIOUS; evaluate VERIFIED vs UNVERIFIED
-    const hasOrderClaim = Boolean(parsed.orderId || parsed.claimedStatus);
-    const orderVerifiedCleanly =
-      !hasOrderClaim ||
-      (orderVerification.checked &&
-        orderVerification.api_available &&
-        orderVerification.order_found === true &&
-        orderVerification.ownership_verified === true &&
-        (parsed.claimedStatus ? orderVerification.status_matches === true : true));
-
-    const noConflictingPhishingEvidence =
-      urlAnalysis.overall_risk !== 'DANGEROUS' &&
-      urlAnalysis.overall_risk !== 'SUSPICIOUS' &&
-      !hasCredentialOrUrgencyLure;
-
-    // ML prediction alone NEVER produces VERIFIED; sender MUST be trusted
-    if (senderVerification.trusted && orderVerifiedCleanly && noConflictingPhishingEvidence) {
-      finalResult = 'VERIFIED';
-      if (parsed.orderId) {
-        reasons.push(
-          'This email is verified. The sender is trusted and the order information matches the e-commerce records.'
-        );
-      } else {
-        reasons.push(
-          'This email is verified. The sender matches an approved trusted sender record and no suspicious URL or phishing indicators were found.'
-        );
-      }
-    } else {
-      finalResult = 'UNVERIFIED';
-      if (!senderVerification.trusted) {
-        reasons.push(
-          parsed.senderEmail
-            ? `UNVERIFIED: Sender (${parsed.senderEmail}) is not in the approved trusted senders directory.`
-            : 'UNVERIFIED: No verified sender email address was present.'
-        );
-      }
-      if (hasOrderClaim && !orderVerification.api_available) {
-        reasons.push(
-          'UNVERIFIED: The e-commerce order verification service is currently unavailable; authenticity cannot be confirmed.'
-        );
-      } else if (parsed.orderId && orderVerification.order_found === false) {
-        reasons.push(
-          `UNVERIFIED: Order ID ${parsed.orderId} could not be confirmed on your e-commerce account.`
-        );
-      } else if (!parsed.orderId && parsed.claimedStatus) {
-        reasons.push(
-          'UNVERIFIED: The email mentions an order status without a verifiable order ID.'
-        );
-      }
-      if (mlAnalysis.model_ready && mlAnalysis.prediction === 'PHISHING') {
-        reasons.push(
-          `Caution: ML classifier noted potential phishing patterns (${((mlAnalysis.phishing_probability ?? 0) * 100).toFixed(1)}% probability).`
-        );
-      }
-      if (reasons.length === 0) {
-        reasons.push(
-          'UNVERIFIED: We could not confirm the sender or verify the order information. Treat this email cautiously.'
-        );
-      }
-    }
-  }
+  const contentRiskIndicators = detectContentRiskIndicators(`${parsed.subject}\n${parsed.bodyText}`);
+  const decision = classifyEmailEvidence({
+    senderEmail: parsed.senderEmail,
+    authentication: {
+      originalHeadersAvailable: senderVerification.original_headers_available,
+      authenticationResultsAvailable: senderVerification.authentication_results_available,
+      spf: senderVerification.spf,
+      dkim: senderVerification.dkim,
+      dmarc: senderVerification.dmarc,
+      headerFromAlignment: senderVerification.header_from_alignment,
+    },
+    order: {
+      orderId: orderVerification.order_id,
+      apiAvailable: orderVerification.api_available,
+      orderFound: orderVerification.order_found,
+      ownershipMismatch: orderVerification.ownership_mismatch,
+      ownershipVerified: orderVerification.ownership_verified,
+      claimedEvent: orderVerification.claimed_event,
+      actualStatus: orderVerification.actual_status,
+      historicalEventMatch: orderVerification.historical_event_match,
+      claimedAmount: parsed.claimedAmount,
+      amountMatches: orderVerification.amount_matches,
+      claimedPaymentStatus: parsed.claimedPaymentStatus,
+      paymentStatusMatches: orderVerification.payment_status_matches,
+    },
+    urlRisk: urlAnalysis.overall_risk,
+    contentRiskIndicators,
+    mlPrediction: mlAnalysis.model_ready ? mlAnalysis.prediction : 'UNAVAILABLE',
+    mlProbability: mlAnalysis.phishing_probability,
+    mlThreshold: mlAnalysis.decision_threshold,
+  });
+  const reasons = decision.reasons;
+  const finalResult = decision.finalResult;
 
   // Persist privacy-preserving analysis metadata (without storing full raw private email body)
   const checksSummary = {
@@ -352,8 +460,12 @@ export async function runFourCheckPhishingAnalysis(params: {
       phishing_probability: mlAnalysis.phishing_probability,
       explanation: mlAnalysis.explanation,
       top_signals: mlAnalysis.top_signals,
+      decision_threshold: mlAnalysis.decision_threshold,
     },
     url_analysis: urlAnalysis,
+    content_analysis: {
+      suspicious_indicators: contentRiskIndicators,
+    },
     order_verification: orderVerification,
   };
 
@@ -410,7 +522,9 @@ export async function runFourCheckPhishingAnalysis(params: {
 
   return {
     final_result: finalResult,
+    classification_explanation: decision.explanation,
     reasons,
+    ai_explanation: reasons.join(' '),
     extracted: {
       sender_email: parsed.senderEmail,
       recipient_email: parsed.recipientEmail,
@@ -420,11 +534,20 @@ export async function runFourCheckPhishingAnalysis(params: {
       order_id: parsed.orderId,
       claimed_status: parsed.claimedStatus,
       claimed_status_raw: parsed.claimedStatusRaw,
+      claimed_event: parsed.claimedEvent,
+      email_date: parsed.emailDate,
+      reply_to: parsed.replyTo,
+      claimed_amount: parsed.claimedAmount,
+      claimed_currency: parsed.claimedCurrency,
+      claimed_payment_status: parsed.claimedPaymentStatus,
     },
     checks: {
       sender_verification: senderVerification,
       ml_analysis: mlAnalysis,
       url_analysis: urlAnalysis,
+      content_analysis: {
+        suspicious_indicators: contentRiskIndicators,
+      },
       order_verification: orderVerification,
     },
   };

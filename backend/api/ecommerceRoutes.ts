@@ -17,12 +17,24 @@ import {
   verifyOrderRateLimiter,
 } from '../middleware/rateLimit.ts';
 import { logEcommerceSecurityEvent } from '../middleware/securityLogger.ts';
+import { evaluateOrderClaims } from '../services/orderVerification.ts';
 import {
   getSmtpStatusSummary,
   sendOrderNotificationEmail,
   verifyAndSendSmtpTestEmail,
   type OrderStatus,
 } from '../services/emailService.ts';
+import {
+  enqueueAutomaticTestOrderProgression,
+  resumeAutomaticTestOrderProgressions as resumeTestProgressions,
+} from '../services/testOrderProgressionService.ts';
+import { isDemoTestOrder } from '../services/orderEligibility.ts';
+import {
+  listDemoOrderTracking,
+  startDemoOrderTracking,
+  stopDemoOrderTracking,
+  type DemoOrderStatus,
+} from '../services/demoOrderTrackingService.ts';
 import { verifyFirebaseIdToken } from '../services/firebaseAuthService.ts';
 
 export const ecommerceRouter = express.Router();
@@ -31,6 +43,7 @@ export const interAppVerifyRouter = express.Router();
 const VALID_ORDER_STATUSES: OrderStatus[] = [
   'ORDER_PLACED',
   'PAYMENT_CONFIRMED',
+  'PROCESSING',
   'SHIPPED',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -39,6 +52,120 @@ const VALID_ORDER_STATUSES: OrderStatus[] = [
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+async function updateOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+  actor: { id: number; email: string; ipAddress?: string } | null,
+  demoOnly = false,
+  expectedStatus?: OrderStatus
+) {
+  const order = ecommerceDb.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
+    | {
+        id: string;
+        user_id: number;
+        customer_name: string;
+        customer_email: string;
+        payment_method: string;
+        shipping_address: string;
+        total_amount: number;
+        status: OrderStatus;
+        payment_status: string;
+      }
+    | undefined;
+
+  if (!order) throw new Error('Order not found.');
+  if (
+    demoOnly &&
+    (!isDemoTestOrder({
+      id: order.id,
+      customer_email: order.customer_email,
+      payment_method: order.payment_method,
+    }) ||
+      order.payment_status !== 'PAID')
+  ) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  const nextPaymentStatus =
+    status === 'CANCELLED' && order.payment_status === 'PAID'
+      ? 'REFUNDED'
+      : status === 'PAYMENT_CONFIRMED'
+      ? 'PAID'
+      : order.payment_status;
+
+  const updatedRows = expectedStatus
+    ? ecommerceDb
+        .prepare(
+          'UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ? AND status = ?'
+        )
+        .run(status, nextPaymentStatus, now, orderId, expectedStatus)
+    : ecommerceDb
+        .prepare('UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?')
+        .run(status, nextPaymentStatus, now, orderId);
+  if (demoOnly) {
+    console.info(
+      `[TEST order progression][${orderId}] Database update ${Number(updatedRows.changes) === 1 ? 'succeeded' : 'did not apply'}: ${order.status} -> ${status}; expected=${expectedStatus || 'any'}; rows=${updatedRows.changes}.`
+    );
+  }
+  if (Number(updatedRows.changes) !== 1) return null;
+
+  ecommerceDb
+    .prepare(
+      'INSERT INTO order_status_history (order_id, status, payment_status, created_at) VALUES (?, ?, ?, ?)'
+    )
+    .run(orderId, status, nextPaymentStatus, now);
+
+  const items = ecommerceDb
+    .prepare('SELECT product_name, unit_price, quantity FROM order_items WHERE order_id = ?')
+    .all(orderId) as Array<{ product_name: string; unit_price: number; quantity: number }>;
+
+  if (demoOnly) {
+    console.info(`[TEST order progression][${orderId}] Notification attempted for ${status}.`);
+  }
+  const emailResult = await sendOrderNotificationEmail({
+    orderId,
+    userId: order.user_id,
+    customerName: order.customer_name,
+    customerEmail: order.customer_email,
+    orderStatus: status,
+    totalAmount: order.total_amount,
+    items,
+    shippingAddress: order.shipping_address,
+    demoOnly,
+  });
+  if (demoOnly) {
+    console.info(
+      `[TEST order progression][${orderId}] Notification result for ${status}: delivered=${emailResult.delivered}; mode=${emailResult.deliveryMode}; logId=${emailResult.loggedId}.`
+    );
+  }
+
+  logEcommerceSecurityEvent({
+    actorUserId: actor?.id,
+    actorEmail: actor?.email || 'automatic-test-order-progression',
+    eventType: 'ORDER_STATUS_UPDATED',
+    severity: 'INFO',
+    details: `${demoOnly ? '[DEMO ONLY] ' : ''}${actor ? 'Admin' : 'Automatic test-order progression'} updated order ${orderId} from ${order.status} to ${status}.`,
+    ipAddress: actor?.ipAddress || '',
+  });
+
+  const updated = ecommerceDb.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  return { order: { ...updated, items }, email_notification: emailResult };
+}
+
+async function updateAutomaticTestOrderStatus(
+  orderId: string,
+  nextStatus: OrderStatus,
+  expectedStatus: OrderStatus
+): Promise<boolean> {
+  const result = await updateOrderStatus(orderId, nextStatus, null, true, expectedStatus);
+  return result !== null;
+}
+
+export function resumeAutomaticTestOrderProgressions(): void {
+  resumeTestProgressions(updateAutomaticTestOrderStatus);
 }
 
 // =========================================================================
@@ -689,11 +816,33 @@ ecommerceRouter.post('/orders/:orderId/pay', requireEcommerceAuth, orderRateLimi
   }
 
   const now = new Date().toISOString();
-  ecommerceDb
-    .prepare(
-      `UPDATE orders SET status = 'PAYMENT_CONFIRMED', payment_status = 'PAID', updated_at = ? WHERE id = ?`
-    )
-    .run(now, orderId);
+  try {
+    ecommerceDb.exec('BEGIN IMMEDIATE;');
+    const paymentUpdate = ecommerceDb
+      .prepare(
+        `UPDATE orders SET status = 'PAYMENT_CONFIRMED', payment_status = 'PAID', updated_at = ?
+         WHERE id = ? AND status = 'ORDER_PLACED' AND payment_status = 'PENDING'`
+      )
+      .run(now, orderId);
+    if (Number(paymentUpdate.changes) !== 1) {
+      ecommerceDb.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Payment has already been confirmed or the order changed.' });
+      return;
+    }
+
+    ecommerceDb
+      .prepare(
+        'INSERT INTO order_status_history (order_id, status, payment_status, created_at) VALUES (?, ?, ?, ?)'
+      )
+      .run(orderId, 'PAYMENT_CONFIRMED', 'PAID', now);
+    ecommerceDb.exec('COMMIT;');
+  } catch (error) {
+    ecommerceDb.exec('ROLLBACK;');
+    res.status(500).json({
+      error: error instanceof Error ? error.message : 'Unable to confirm payment.',
+    });
+    return;
+  }
 
   const items = ecommerceDb
     .prepare('SELECT product_name, unit_price, quantity FROM order_items WHERE order_id = ?')
@@ -918,14 +1067,176 @@ ecommerceRouter.get('/admin/orders', requireEcommerceAdmin, (_req, res) => {
     .prepare('SELECT * FROM orders ORDER BY created_at DESC')
     .all() as Array<Record<string, unknown>>;
   const getItems = ecommerceDb.prepare('SELECT * FROM order_items WHERE order_id = ?');
+  const scheduledOrderIds = new Set(
+    (ecommerceDb.prepare('SELECT order_id FROM test_order_progressions').all() as Array<{ order_id: string }>)
+      .map((job) => job.order_id)
+  );
 
   res.json({
     orders: orders.map((o) => ({
       ...o,
       items: getItems.all(String(o.id)),
+      demo_progression_scheduled: scheduledOrderIds.has(String(o.id)),
+      demo_eligible: isDemoTestOrder({
+        id: String(o.id),
+        customer_email: String(o.customer_email),
+        payment_method: String(o.payment_method || ''),
+      }),
     })),
   });
 });
+
+ecommerceRouter.post(
+  '/admin/orders/:orderId/demo-auto-tracking',
+  requireEcommerceAdmin,
+  (req: AuthenticatedRequest, res) => {
+    const orderId = req.params.orderId;
+    const order = ecommerceDb
+      .prepare('SELECT id, customer_email, payment_method, status, payment_status FROM orders WHERE id = ?')
+      .get(orderId) as
+      | {
+          id: string;
+          customer_email: string;
+          payment_method: string;
+          status: OrderStatus;
+          payment_status: string;
+        }
+      | undefined;
+
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!isDemoTestOrder(order)) {
+      res.status(403).json({ error: 'Only explicitly marked TEST/DEMO orders can use demo auto tracking.' });
+      return;
+    }
+    if (order.payment_status !== 'PAID' || order.status !== 'PAYMENT_CONFIRMED') {
+      res.status(409).json({ error: 'Demo auto tracking requires a paid order at PAYMENT_CONFIRMED.' });
+      return;
+    }
+    if (
+      ecommerceDb.prepare('SELECT 1 FROM test_order_progressions WHERE order_id = ?').get(orderId) ||
+      listDemoOrderTracking().some((scheduler) => scheduler.order_id === orderId)
+    ) {
+      res.status(409).json({ error: 'Tracking is already scheduled for this order.' });
+      return;
+    }
+
+    const started = enqueueAutomaticTestOrderProgression(
+      orderId,
+      env.demoTrackingIntervalMs,
+      updateAutomaticTestOrderStatus
+    );
+    if (!started) {
+      res.status(409).json({ error: 'Unable to schedule demo auto tracking for this order.' });
+      return;
+    }
+
+    const scheduler = ecommerceDb
+      .prepare('SELECT order_id, next_status, scheduled_at, interval_ms FROM test_order_progressions WHERE order_id = ?')
+      .get(orderId) as
+      | {
+          order_id: string;
+          next_status: OrderStatus;
+          scheduled_at: number;
+          interval_ms: number;
+        }
+      | undefined;
+    if (!scheduler) {
+      res.status(500).json({ error: 'Demo auto tracking was not persisted.' });
+      return;
+    }
+
+    logEcommerceSecurityEvent({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      eventType: 'TEST_ORDER_AUTO_TRACKING_STARTED',
+      severity: 'INFO',
+      details: `Admin explicitly started demo auto tracking for TEST order ${orderId}.`,
+      ipAddress: req.ip || '',
+    });
+
+    res.status(201).json({
+      scheduler: {
+        ...scheduler,
+        scheduled_at: new Date(scheduler.scheduled_at).toISOString(),
+      },
+    });
+  }
+);
+
+ecommerceRouter.get('/admin/demo-tracking', requireEcommerceAdmin, (_req, res) => {
+  res.json({ interval_ms: env.demoTrackingIntervalMs, schedulers: listDemoOrderTracking() });
+});
+
+ecommerceRouter.post(
+  '/admin/demo-tracking/:orderId/start',
+  requireEcommerceAdmin,
+  (req: AuthenticatedRequest, res) => {
+    const orderId = req.params.orderId;
+    const order = ecommerceDb
+      .prepare('SELECT id, customer_email, payment_method, status FROM orders WHERE id = ?')
+      .get(orderId) as
+      | {
+          id: string;
+          customer_email: string;
+          payment_method: string;
+          status: OrderStatus;
+        }
+      | undefined;
+
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!isDemoTestOrder(order)) {
+      res.status(403).json({ error: 'Demo tracking is only available for TEST/DEMO orders.' });
+      return;
+    }
+    const automaticJob = ecommerceDb
+      .prepare('SELECT order_id FROM test_order_progressions WHERE order_id = ?')
+      .get(orderId);
+    if (automaticJob) {
+      res.status(409).json({ error: 'Tracking is already scheduled for this order.' });
+      return;
+    }
+
+    try {
+      const scheduler = startDemoOrderTracking(
+        orderId,
+        order.status,
+        env.demoTrackingIntervalMs,
+        async (nextStatus: DemoOrderStatus, expectedStatus: OrderStatus) => {
+          const current = ecommerceDb.prepare('SELECT status FROM orders WHERE id = ?').get(orderId) as
+            | { status: OrderStatus }
+            | undefined;
+          if (!current || current.status !== expectedStatus) return false;
+          await updateOrderStatus(
+            orderId,
+            nextStatus,
+            { ...req.user!, ipAddress: req.ip || '' },
+            true
+          );
+          return true;
+        }
+      );
+      res.status(201).json({ scheduler, interval_ms: env.demoTrackingIntervalMs });
+    } catch (error) {
+      res.status(409).json({
+        error: error instanceof Error ? error.message : 'Unable to start demo tracking.',
+      });
+    }
+  }
+);
+
+ecommerceRouter.post(
+  '/admin/demo-tracking/:orderId/stop',
+  requireEcommerceAdmin,
+  (req, res) => {
+    res.json({ stopped: stopDemoOrderTracking(req.params.orderId) });
+  }
+);
 
 ecommerceRouter.patch('/admin/orders/:orderId/status', requireEcommerceAdmin, async (req: AuthenticatedRequest, res) => {
   const { orderId } = req.params;
@@ -936,62 +1247,17 @@ ecommerceRouter.patch('/admin/orders/:orderId/status', requireEcommerceAdmin, as
     return;
   }
 
-  const order = ecommerceDb.prepare('SELECT * FROM orders WHERE id = ?').get(orderId) as
-    | {
-        id: string;
-        user_id: number;
-        customer_name: string;
-        customer_email: string;
-        shipping_address: string;
-        total_amount: number;
-        status: OrderStatus;
-        payment_status: string;
-      }
-    | undefined;
-
-  if (!order) {
-    res.status(404).json({ error: 'Order not found.' });
-    return;
+  try {
+    const result = await updateOrderStatus(orderId, status, {
+      ...req.user!,
+      ipAddress: req.ip || '',
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(404).json({
+      error: error instanceof Error ? error.message : 'Unable to update order status.',
+    });
   }
-
-  const now = new Date().toISOString();
-  const nextPaymentStatus =
-    status === 'CANCELLED' && order.payment_status === 'PAID'
-      ? 'REFUNDED'
-      : status === 'PAYMENT_CONFIRMED'
-      ? 'PAID'
-      : order.payment_status;
-
-  ecommerceDb
-    .prepare('UPDATE orders SET status = ?, payment_status = ?, updated_at = ? WHERE id = ?')
-    .run(status, nextPaymentStatus, now, orderId);
-
-  const items = ecommerceDb
-    .prepare('SELECT product_name, unit_price, quantity FROM order_items WHERE order_id = ?')
-    .all(orderId) as Array<{ product_name: string; unit_price: number; quantity: number }>;
-
-  const emailResult = await sendOrderNotificationEmail({
-    orderId,
-    userId: order.user_id,
-    customerName: order.customer_name,
-    customerEmail: order.customer_email,
-    orderStatus: status,
-    totalAmount: order.total_amount,
-    items,
-    shippingAddress: order.shipping_address,
-  });
-
-  logEcommerceSecurityEvent({
-    actorUserId: req.user!.id,
-    actorEmail: req.user!.email,
-    eventType: 'ORDER_STATUS_UPDATED',
-    severity: 'INFO',
-    details: `Admin updated order ${orderId} from ${order.status} to ${status}.`,
-    ipAddress: req.ip || '',
-  });
-
-  const updated = ecommerceDb.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-  res.json({ order: { ...updated, items }, email_notification: emailResult });
 });
 
 ecommerceRouter.get('/admin/security-events', requireEcommerceAdmin, (_req, res) => {
@@ -1052,32 +1318,61 @@ interAppVerifyRouter.post(
   requireInterAppAuth,
   verifyOrderRateLimiter,
   (req, res) => {
-    const { order_id, claimed_status, customer_email } = req.body || {};
+    const {
+      order_id,
+      claimed_status,
+      claimed_event,
+      requester_email,
+      requester_role,
+      claimed_amount,
+      claimed_currency,
+      claimed_payment_status,
+    } = req.body || {};
 
-    if (!order_id || typeof order_id !== 'string' || !customer_email || typeof customer_email !== 'string') {
-      res.status(400).json({ error: 'order_id and customer_email are required.' });
+    if (
+      typeof order_id !== 'string' ||
+      !order_id.trim() ||
+      typeof requester_email !== 'string' ||
+      !requester_email.trim() ||
+      (requester_role !== 'customer' && requester_role !== 'admin')
+    ) {
+      res.status(400).json({ error: 'order_id and authenticated requester identity are required.' });
       return;
     }
 
     const normalizedOrderId = order_id.trim().toUpperCase();
-    const normalizedEmail = customer_email.trim().toLowerCase();
+    const normalizedEmail = requester_email.trim().toLowerCase();
+    const eventClaim =
+      typeof claimed_event === 'string' && claimed_event.trim()
+        ? claimed_event.trim().toUpperCase()
+        : typeof claimed_status === 'string'
+        ? claimed_status.trim().toUpperCase()
+        : '';
+    const paymentStatusClaim =
+      claimed_payment_status === 'PENDING' ||
+      claimed_payment_status === 'PAID' ||
+      claimed_payment_status === 'REFUNDED'
+        ? claimed_payment_status
+        : null;
 
     const order = ecommerceDb
-      .prepare('SELECT id, customer_email, status FROM orders WHERE upper(id) = ?')
+      .prepare('SELECT id, customer_email, status, payment_status, total_amount, updated_at FROM orders WHERE upper(id) = ?')
       .get(normalizedOrderId) as
-      | { id: string; customer_email: string; status: OrderStatus }
+      | { id: string; customer_email: string; status: OrderStatus; payment_status: 'PENDING' | 'PAID' | 'REFUNDED'; total_amount: number; updated_at: string }
       | undefined;
 
-    if (!order || order.customer_email.toLowerCase() !== normalizedEmail) {
+    if (!order) {
       logEcommerceSecurityEvent({
         actorEmail: normalizedEmail,
         eventType: 'VERIFY_ORDER_MISS',
         severity: 'INFO',
-        details: `Inter-app verify-order lookup for ${normalizedOrderId} did not match an owned order.`,
+        details: `Inter-app verify-order lookup for ${normalizedOrderId} did not match an existing order.`,
         ipAddress: req.ip || '',
       });
       res.json({
+        order_exists: false,
         order_found: false,
+        ownership_mismatch: false,
         actual_status: null,
         status_matches: null,
         ownership_verified: false,
@@ -1085,24 +1380,84 @@ interAppVerifyRouter.post(
       return;
     }
 
-    const hasClaimedStatus = typeof claimed_status === 'string' && claimed_status.trim().length > 0;
-    const statusMatches = hasClaimedStatus
-      ? order.status.toUpperCase() === claimed_status.trim().toUpperCase()
-      : null;
+    const authorizedAdmin = requester_role === 'admin';
+    const requesterOwnsOrder = order.customer_email.toLowerCase() === normalizedEmail;
+    if (!authorizedAdmin && !requesterOwnsOrder) {
+      logEcommerceSecurityEvent({
+        actorEmail: normalizedEmail,
+        eventType: 'VERIFY_ORDER_OWNERSHIP_MISMATCH',
+        severity: 'WARN',
+        details: `Inter-app verify-order request for existing order ${normalizedOrderId} came from a non-owner customer.`,
+        ipAddress: req.ip || '',
+      });
+      res.json({
+        order_exists: true,
+        order_found: true,
+        ownership_mismatch: true,
+        actual_status: null,
+        status_matches: null,
+        ownership_verified: false,
+      });
+      return;
+    }
+
+    const history = ecommerceDb
+      .prepare(
+        'SELECT status, payment_status, created_at FROM order_status_history WHERE order_id = ? ORDER BY created_at ASC'
+      )
+      .all(normalizedOrderId) as Array<{ status: string; payment_status: string; created_at: string }>;
+    const emailHistory = ecommerceDb
+      .prepare(
+        'SELECT order_status AS status, created_at FROM email_logs WHERE order_id = ? ORDER BY created_at ASC'
+      )
+      .all(normalizedOrderId) as Array<{ status: string; created_at: string }>;
+    const combinedHistory = [
+      ...history,
+      ...emailHistory.filter((entry) => !history.some((h) => h.status === entry.status)),
+      { status: order.status, payment_status: order.payment_status, created_at: order.updated_at },
+    ].filter((entry, index, list) => list.findIndex((candidate) => candidate.status === entry.status) === index);
+
+    const claimEvaluation = evaluateOrderClaims({
+      currentStatus: order.status,
+      currentPaymentStatus: order.payment_status,
+      totalAmount: order.total_amount,
+      claimedEvent: eventClaim || null,
+      claimedAmount: claimed_amount,
+      claimedCurrency: claimed_currency,
+      claimedPaymentStatus: paymentStatusClaim,
+      statusHistory: combinedHistory,
+    });
+    const statusMatches = claimEvaluation.historicalEventMatch;
+    const amountMatches = claimEvaluation.amountMatches;
+    const paymentStatusMatches = claimEvaluation.paymentStatusMatches;
 
     logEcommerceSecurityEvent({
       actorEmail: normalizedEmail,
       eventType: 'VERIFY_ORDER_SUCCESS',
       severity: statusMatches === false ? 'WARN' : 'INFO',
-      details: `Inter-app verify-order checked ${order.id}: actual=${order.status}, claimed=${claimed_status || 'none'}, matches=${String(statusMatches)}`,
+      details: `Inter-app verify-order checked ${order.id}: actual=${order.status}, claimed=${eventClaim || 'none'}, matches=${String(statusMatches)}`,
       ipAddress: req.ip || '',
     });
 
     res.json({
+      order_exists: true,
       order_found: true,
+      ownership_mismatch: false,
       actual_status: order.status,
       status_matches: statusMatches,
+      historical_event_match: statusMatches,
       ownership_verified: true,
+      payment_status: order.payment_status,
+      claimed_payment_status: paymentStatusClaim,
+      payment_status_matches: paymentStatusMatches,
+      total_amount: order.total_amount,
+      currency: 'USD',
+      amount_matches: amountMatches,
+      historical_statuses: combinedHistory.map((entry) => ({
+        status: entry.status,
+        payment_status: 'payment_status' in entry ? entry.payment_status : null,
+        timestamp: entry.created_at,
+      })),
     });
   }
 );

@@ -18,17 +18,17 @@ import {
 import { getPhishingToken, phishingApi, setPhishingToken } from '../../api/client.ts';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton.tsx';
 import { useFirebase } from '../../contexts/FirebaseContext.tsx';
+import { AUTHORIZED_KANSO_SENDER } from '../../../shared/officialSender.ts';
 import type {
   AnalysisHistoryItem,
   MlModelInfo,
   PhishingAnalysisResult,
   PhishingUser,
 } from '../../types/index.ts';
-import { PhishingAdminPortal } from './PhishingAdminPortal.tsx';
 
-type PhishingPage = 'dashboard' | 'history' | 'login' | 'register' | 'admin';
+type PhishingPage = 'dashboard' | 'history' | 'login' | 'register';
 
-const PRESET_GENUINE_EMAIL = `From: Kanso Goods <orders@kansogoods.com>
+const PRESET_GENUINE_EMAIL = `From: Kanso Goods <${AUTHORIZED_KANSO_SENDER}>
 To: alex.rivera@example.com
 Subject: [Kanso Goods] Order Shipped — Order ORD-KG-10482
 
@@ -131,12 +131,12 @@ export const PhishingApp: React.FC<{
       phishingApi
         .get<{ user: PhishingUser }>('/auth/me', true)
         .then((res) => {
-          setUser(res.user);
           if (res.user.role === 'admin') {
-            setPage('admin');
-          } else {
-            loadHistory();
+            window.location.replace('/security-admin');
+            return;
           }
+          setUser(res.user);
+          loadHistory();
         })
         .catch(() => setPhishingToken(null))
         .finally(() => setAuthInitializing(false));
@@ -149,7 +149,7 @@ export const PhishingApp: React.FC<{
     if (authInitializing) return;
 
     if (user && (page === 'login' || page === 'register')) {
-      setPage(user.role === 'admin' ? 'admin' : 'dashboard');
+      setPage('dashboard');
       return;
     }
 
@@ -327,7 +327,10 @@ export const PhishingApp: React.FC<{
   const inspectHistoryRecord = (item: AnalysisHistoryItem) => {
     setAnalysisResult({
       final_result: item.final_result,
+      classification_explanation:
+        item.reasons[0] || 'Classification details are not available for this saved analysis.',
       reasons: item.reasons,
+      ai_explanation: item.reasons.join(' '),
       extracted: {
         sender_email: item.sender_email,
         recipient_email: item.recipient_email,
@@ -337,6 +340,12 @@ export const PhishingApp: React.FC<{
         order_id: item.order_id || null,
         claimed_status: item.claimed_status || null,
         claimed_status_raw: item.claimed_status || null,
+        claimed_event: item.claimed_status || null,
+        email_date: null,
+        reply_to: '',
+        claimed_amount: null,
+        claimed_currency: null,
+        claimed_payment_status: null,
       },
       checks: item.checks,
     });
@@ -374,15 +383,6 @@ export const PhishingApp: React.FC<{
               }`}
             >
               Analysis History
-            </button>
-            <button
-              type="button"
-              onClick={() => setPage('admin')}
-              className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-                page === 'admin' ? 'text-sky-400' : ''
-              }`}
-            >
-              Security Admin
             </button>
           </nav>
 
@@ -436,13 +436,10 @@ export const PhishingApp: React.FC<{
         >
           History
         </button>
-        <button type="button" onClick={() => setPage('admin')} className="whitespace-nowrap shrink-0">
-          Admin
-        </button>
       </div>
 
       {/* Global Alerts */}
-      {(flashMessage || errorMessage) && page !== 'admin' && (
+      {(flashMessage || errorMessage) && (
         <div className="max-w-7xl mx-auto px-6 pt-5">
           {flashMessage && (
             <div className="p-3.5 rounded-lg bg-sky-950/60 border border-sky-700 text-sm text-sky-200 flex items-center justify-between gap-3">
@@ -469,21 +466,6 @@ export const PhishingApp: React.FC<{
             </div>
           )}
         </div>
-      )}
-
-      {/* PAGE: ADMIN PORTAL */}
-      {page === 'admin' && (
-        <PhishingAdminPortal
-          adminUser={user?.role === 'admin' ? user : null}
-          modelInfo={modelInfo}
-          onAdminLogin={(admin) => {
-            setUser(admin);
-            setErrorMessage('');
-            setFlashMessage('');
-          }}
-          onLogout={handleLogout}
-          onBackToUserPortal={() => setPage('dashboard')}
-        />
       )}
 
       {/* PAGE: CUSTOMER LOGIN */}
@@ -870,11 +852,15 @@ export const PhishingApp: React.FC<{
                       )}
                       <div>
                         <p className="text-xs font-mono-data uppercase tracking-wider opacity-80 mb-1">
-                          Final Detection Result
+                          A. Final Classification
                         </p>
                         <h2 className="font-display-sec text-2xl font-bold mb-2">
                           {analysisResult.final_result}
                         </h2>
+                        <p className="text-sm mb-3">
+                          <span className="font-semibold">Why:</span>{' '}
+                          {analysisResult.classification_explanation || analysisResult.ai_explanation}
+                        </p>
                         <ul className="space-y-1.5 text-sm">
                           {analysisResult.reasons.map((r, i) => (
                             <li key={i}>{r}</li>
@@ -923,6 +909,20 @@ export const PhishingApp: React.FC<{
                           {analysisResult.checks.order_verification.actual_status || 'N/A'}
                         </span>
                       </div>
+                      <div>
+                        <span className="text-slate-400 block mb-0.5">Claimed Event</span>
+                        <span className="font-mono-data text-slate-100">
+                          {analysisResult.extracted.claimed_event || analysisResult.extracted.claimed_status || 'None'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block mb-0.5">Claimed Amount</span>
+                        <span className="font-mono-data text-slate-100">
+                          {analysisResult.extracted.claimed_amount !== null
+                            ? `${analysisResult.extracted.claimed_currency || ''} ${analysisResult.extracted.claimed_amount.toFixed(2)}`
+                            : 'Not present'}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -933,7 +933,7 @@ export const PhishingApp: React.FC<{
                       <div className="flex items-center justify-between mb-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                           <UserCheck className="w-4 h-4 text-sky-400" />
-                          Sender Verification
+                          C. Sender Verification
                         </span>
                         <span
                           className={`font-mono-data text-xs font-semibold ${
@@ -942,12 +942,26 @@ export const PhishingApp: React.FC<{
                               : 'text-amber-400'
                           }`}
                         >
-                          {analysisResult.checks.sender_verification.trusted ? 'TRUSTED' : 'UNKNOWN'}
+                          {analysisResult.checks.sender_verification.trusted
+                            ? 'AUTHENTICATION PASS'
+                            : 'NOT FULLY AUTHENTICATED'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">
                         {analysisResult.checks.sender_verification.explanation}
                       </p>
+                      <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-300">
+                        <span className="col-span-2">Received sender: {analysisResult.checks.sender_verification.sender_email || 'NOT AVAILABLE'}</span>
+                        <span className="col-span-2">Authorized sender: {analysisResult.checks.sender_verification.authorized_sender || 'NOT AVAILABLE'}</span>
+                        <span>Exact match: {analysisResult.checks.sender_verification.exact_authorized_sender ? 'YES' : 'NO'}</span>
+                        <span>Original headers: {analysisResult.checks.sender_verification.original_headers_available ? 'AVAILABLE' : 'NOT AVAILABLE'}</span>
+                        <span className="col-span-2 font-semibold text-slate-200">D. Email Authentication</span>
+                        <span>Authentication-Results: {analysisResult.checks.sender_verification.authentication_results_available ? 'AVAILABLE' : 'NOT AVAILABLE'}</span>
+                        <span>Header From alignment: {analysisResult.checks.sender_verification.header_from_alignment || 'NOT AVAILABLE'}</span>
+                        <span>SPF: {analysisResult.checks.sender_verification.spf}</span>
+                        <span>DKIM: {analysisResult.checks.sender_verification.dkim}</span>
+                        <span>DMARC: {analysisResult.checks.sender_verification.dmarc}</span>
+                      </div>
                     </div>
 
                     {/* Check 2: ML Analysis */}
@@ -955,7 +969,7 @@ export const PhishingApp: React.FC<{
                       <div className="flex items-center justify-between mb-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                           <Cpu className="w-4 h-4 text-sky-400" />
-                          ML Prediction (TF-IDF + LR)
+                          F. Phishing Analysis — ML Prediction
                         </span>
                         <span
                           className={`font-mono-data text-xs font-semibold ${
@@ -975,6 +989,12 @@ export const PhishingApp: React.FC<{
                       <p className="text-xs text-slate-400 leading-relaxed">
                         {analysisResult.checks.ml_analysis.explanation}
                       </p>
+                      <p className="text-[11px] text-slate-300 mt-2">
+                        ML phishing probability:{' '}
+                        {analysisResult.checks.ml_analysis.phishing_probability === null
+                          ? 'NOT AVAILABLE'
+                          : `${(analysisResult.checks.ml_analysis.phishing_probability * 100).toFixed(1)}%`}
+                      </p>
                     </div>
 
                     {/* Check 3: Order Verification */}
@@ -982,7 +1002,7 @@ export const PhishingApp: React.FC<{
                       <div className="flex items-center justify-between mb-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                           <PackageCheck className="w-4 h-4 text-sky-400" />
-                          Order ID Verification
+                          E. Order Verification
                         </span>
                         <span
                           className={`font-mono-data text-xs font-semibold ${
@@ -997,6 +1017,8 @@ export const PhishingApp: React.FC<{
                             ? 'NO ORDER ID'
                             : !analysisResult.checks.order_verification.api_available
                             ? 'API UNAVAILABLE'
+                            : analysisResult.checks.order_verification.ownership_mismatch
+                            ? 'OWNERSHIP MISMATCH'
                             : !analysisResult.checks.order_verification.order_found
                             ? 'NOT FOUND'
                             : analysisResult.checks.order_verification.status_matches === false
@@ -1009,6 +1031,21 @@ export const PhishingApp: React.FC<{
                       <p className="text-xs text-slate-400 leading-relaxed">
                         {analysisResult.checks.order_verification.explanation}
                       </p>
+                      <div className="mt-3 text-[11px] text-slate-300 space-y-1">
+                        <p>Order ID exists: {analysisResult.checks.order_verification.order_exists == null ? 'NOT AVAILABLE' : analysisResult.checks.order_verification.order_exists ? 'YES' : 'NO'}</p>
+                        <p>Account ownership: {analysisResult.checks.order_verification.ownership_mismatch ? 'MISMATCH' : analysisResult.checks.order_verification.ownership_verified === null ? 'NOT AVAILABLE' : analysisResult.checks.order_verification.ownership_verified ? 'PASS' : 'FAIL'}</p>
+                        <p>Historical event match: {analysisResult.checks.order_verification.historical_event_match === null ? 'NOT AVAILABLE' : analysisResult.checks.order_verification.historical_event_match ? 'PASS' : 'FAIL'}</p>
+                        <p>Claimed event: {analysisResult.checks.order_verification.claimed_event || analysisResult.extracted.claimed_event || 'NOT AVAILABLE'}</p>
+                        <p>Actual current status: {analysisResult.checks.order_verification.actual_status || 'NOT AVAILABLE'}</p>
+                        <p>Historical statuses: {analysisResult.checks.order_verification.historical_statuses.length ? analysisResult.checks.order_verification.historical_statuses.map((entry) => entry.status).join(' → ') : 'NOT AVAILABLE'}</p>
+                        <p>Payment status: {analysisResult.checks.order_verification.payment_status || 'NOT AVAILABLE'}</p>
+                        <p>Claimed payment status: {analysisResult.checks.order_verification.claimed_payment_status || 'NOT INCLUDED'}</p>
+                        <p>Payment status match: {analysisResult.checks.order_verification.payment_status_matches == null ? 'NOT AVAILABLE' : analysisResult.checks.order_verification.payment_status_matches ? 'PASS' : 'FAIL'}</p>
+                        <p>Amount/currency match: {analysisResult.checks.order_verification.amount_matches === null ? 'NOT AVAILABLE' : analysisResult.checks.order_verification.amount_matches ? 'PASS' : 'FAIL'}</p>
+                        {analysisResult.checks.order_verification.actual_amount !== null && (
+                          <p>Database amount: {analysisResult.checks.order_verification.actual_currency || 'USD'} {analysisResult.checks.order_verification.actual_amount.toFixed(2)}</p>
+                        )}
+                      </div>
                     </div>
 
                     {/* Check 4: URL Analysis */}
@@ -1016,7 +1053,7 @@ export const PhishingApp: React.FC<{
                       <div className="flex items-center justify-between mb-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                           <Link2 className="w-4 h-4 text-sky-400" />
-                          URL Analysis
+                          F. Phishing Analysis — URL Inspection
                         </span>
                         <span
                           className={`font-mono-data text-xs font-semibold ${
@@ -1034,6 +1071,12 @@ export const PhishingApp: React.FC<{
                       <p className="text-xs text-slate-400 leading-relaxed mb-2">
                         {analysisResult.checks.url_analysis.summary}
                       </p>
+                      <div className="text-[11px] text-slate-300 mb-2">
+                        <span className="font-semibold">Suspicious content indicators: </span>
+                        {analysisResult.checks.content_analysis?.suspicious_indicators.length
+                          ? analysisResult.checks.content_analysis.suspicious_indicators.join('; ')
+                          : 'None detected'}
+                      </div>
                       {analysisResult.checks.url_analysis.findings.length > 0 && (
                         <div className="space-y-2 mt-2 pt-2 border-t border-slate-800">
                           {analysisResult.checks.url_analysis.findings.map((f, idx) => (
@@ -1049,6 +1092,12 @@ export const PhishingApp: React.FC<{
                         </div>
                       )}
                     </div>
+                  </div>
+                  <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
+                    <h3 className="text-sm font-semibold text-slate-100 mb-2">Deterministic Explanation</h3>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {analysisResult.ai_explanation}
+                    </p>
                   </div>
                 </div>
               )}

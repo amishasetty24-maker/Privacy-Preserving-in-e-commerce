@@ -37,7 +37,13 @@ export interface CloudOrderRecord {
   uid: string;
   customerName: string;
   totalAmount: number;
-  status: 'ORDER_PLACED' | 'PAYMENT_CONFIRMED' | 'SHIPPED' | 'OUT_FOR_DELIVERY' | 'DELIVERED';
+  status:
+    | 'ORDER_PLACED'
+    | 'PAYMENT_CONFIRMED'
+    | 'PROCESSING'
+    | 'SHIPPED'
+    | 'OUT_FOR_DELIVERY'
+    | 'DELIVERED';
   paymentStatus: 'PENDING' | 'PAID';
   itemCount: number;
   createdAt?: Timestamp | null;

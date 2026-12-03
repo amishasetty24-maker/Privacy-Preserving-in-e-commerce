@@ -27,6 +27,13 @@ interface ExportedModel {
     f1_score: number;
     confusion_matrix: number[][];
   };
+  calibration: {
+    method: string;
+    slope: number;
+    intercept: number;
+    threshold_validation_f1: number;
+  };
+  phishing_threshold: number;
   vocabulary: Record<string, number>;
   idf: number[];
   coefficients: number[];
@@ -44,6 +51,7 @@ export interface MlPredictionResult {
   phishing_probability: number | null;
   explanation: string;
   top_signals: Array<{ term: string; weight: number; direction: 'phishing' | 'legitimate' }>;
+  decision_threshold: number | null;
   dataset_name?: string;
   metrics?: ExportedModel['metrics'];
 }
@@ -93,7 +101,13 @@ function loadModelFromDisk(): void {
     }
     const raw = fs.readFileSync(MODEL_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as ExportedModel;
-    if (!parsed.vocabulary || !parsed.idf || !parsed.coefficients) {
+    if (
+      !parsed.vocabulary ||
+      !parsed.idf ||
+      !parsed.coefficients ||
+      !parsed.calibration ||
+      !Number.isFinite(parsed.phishing_threshold)
+    ) {
       modelLoadError = 'Invalid model_export.json format.';
       loadedModel = null;
       return;
@@ -128,6 +142,8 @@ export function getMlModelInfo() {
     dataset_stats: loadedModel.dataset_stats,
     metrics: loadedModel.metrics,
     preprocessing: loadedModel.preprocessing,
+    calibration: loadedModel.calibration,
+    phishing_threshold: loadedModel.phishing_threshold,
   };
 }
 
@@ -142,18 +158,32 @@ export function predictEmailWithMl(subject: string, body: string): MlPredictionR
         modelLoadError ||
         'Machine learning model is not yet trained. Classification relies on sender, URL, and order verification checks.',
       top_signals: [],
+      decision_threshold: null,
     };
   }
 
   const combined = cleanEmailTextForMl(`${subject || ''} ${body || ''}`);
+  const toCalibratedProbability = (rawLogit: number) => {
+    const calibratedLogit =
+      loadedModel!.calibration.slope * rawLogit + loadedModel!.calibration.intercept;
+    if (calibratedLogit >= 0) {
+      return 1 / (1 + Math.exp(-calibratedLogit));
+    }
+    const expLogit = Math.exp(calibratedLogit);
+    return expLogit / (1 + expLogit);
+  };
   if (!combined) {
+    const probability = toCalibratedProbability(loadedModel.intercept);
     return {
       model_ready: true,
-      prediction: 'LEGITIMATE',
-      confidence: 0.5,
-      phishing_probability: 0.5,
+      prediction: probability >= loadedModel.phishing_threshold ? 'PHISHING' : 'LEGITIMATE',
+      confidence: Number(
+        (probability >= loadedModel.phishing_threshold ? probability : 1 - probability).toFixed(4)
+      ),
+      phishing_probability: Number(probability.toFixed(4)),
       explanation: 'Insufficient email text content for TF-IDF feature extraction.',
       top_signals: [],
+      decision_threshold: loadedModel.phishing_threshold,
       dataset_name: loadedModel.dataset_name,
       metrics: loadedModel.metrics,
     };
@@ -178,15 +208,15 @@ export function predictEmailWithMl(subject: string, body: string): MlPredictionR
   }
 
   if (termCounts.size === 0) {
-    const z = loadedModel.intercept;
-    const prob = 1 / (1 + Math.exp(-z));
+    const prob = toCalibratedProbability(loadedModel.intercept);
     return {
       model_ready: true,
-      prediction: prob >= 0.5 ? 'PHISHING' : 'LEGITIMATE',
-      confidence: Number((prob >= 0.5 ? prob : 1 - prob).toFixed(4)),
+      prediction: prob >= loadedModel.phishing_threshold ? 'PHISHING' : 'LEGITIMATE',
+      confidence: Number((prob >= loadedModel.phishing_threshold ? prob : 1 - prob).toFixed(4)),
       phishing_probability: Number(prob.toFixed(4)),
       explanation: 'No vocabulary terms matched; baseline Logistic Regression prior applied.',
       top_signals: [],
+      decision_threshold: loadedModel.phishing_threshold,
       dataset_name: loadedModel.dataset_name,
       metrics: loadedModel.metrics,
     };
@@ -216,8 +246,8 @@ export function predictEmailWithMl(subject: string, body: string): MlPredictionR
     });
   }
 
-  const phishingProb = 1 / (1 + Math.exp(-logit));
-  const isPhishing = phishingProb >= 0.5;
+  const phishingProb = toCalibratedProbability(logit);
+  const isPhishing = phishingProb >= loadedModel.phishing_threshold;
   const confidence = isPhishing ? phishingProb : 1 - phishingProb;
 
   contributions.sort((a, b) => Math.abs(b.weight) - Math.abs(a.weight));
@@ -234,9 +264,10 @@ export function predictEmailWithMl(subject: string, body: string): MlPredictionR
     confidence: Number(confidence.toFixed(4)),
     phishing_probability: Number(phishingProb.toFixed(4)),
     explanation: isPhishing
-      ? `TF-IDF + Logistic Regression classified the email language as phishing-like (${(phishingProb * 100).toFixed(1)}% phishing probability). Strongest indicators: ${signalSummary || 'overall phrasing'}.`
-      : `TF-IDF + Logistic Regression classified the email language as non-phishing (${(confidence * 100).toFixed(1)}% legitimate confidence). Key terms: ${signalSummary || 'neutral phrasing'}. Note: ML content alone never guarantees authenticity.`,
+      ? `Calibrated TF-IDF + Logistic Regression flagged phishing-like content (${(phishingProb * 100).toFixed(1)}% phishing probability; validation-selected threshold ${(loadedModel.phishing_threshold * 100).toFixed(1)}%). Strongest indicators: ${signalSummary || 'overall phrasing'}.`
+      : `Calibrated TF-IDF + Logistic Regression did not flag phishing (${(phishingProb * 100).toFixed(1)}% probability; validation-selected threshold ${(loadedModel.phishing_threshold * 100).toFixed(1)}%). Key terms: ${signalSummary || 'neutral phrasing'}. Content analysis alone never guarantees authenticity.`,
     top_signals: topSignals,
+    decision_threshold: loadedModel.phishing_threshold,
     dataset_name: loadedModel.dataset_name,
     metrics: loadedModel.metrics,
   };

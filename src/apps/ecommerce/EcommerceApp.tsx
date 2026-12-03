@@ -54,6 +54,7 @@ interface CartEntry {
 const ORDER_FLOW_STEPS: OrderStatus[] = [
   'ORDER_PLACED',
   'PAYMENT_CONFIRMED',
+  'PROCESSING',
   'SHIPPED',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
@@ -102,7 +103,13 @@ export const EcommerceApp: React.FC<{
     syncOrderCreated,
     syncOrderPaid,
   } = useFirebase();
-  const [page, setPage] = useState<EcommercePage>(initialTrackOrderId ? 'track' : 'home');
+  const [page, setPage] = useState<EcommercePage>(() => {
+  if (initialTrackOrderId) return 'track';
+
+  if (window.location.hash === '#admin') return 'admin';
+
+  return 'home';
+});
   const [user, setUser] = useState<EcommerceUser | null>(null);
   const [authInitializing, setAuthInitializing] = useState<boolean>(() => Boolean(getEcommerceToken()));
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
@@ -196,6 +203,33 @@ export const EcommerceApp: React.FC<{
       setPage('track');
     }
   }, [initialTrackOrderId]);
+
+  useEffect(() => {
+    if (page !== 'track' || !user || !trackedOrder) return;
+    let active = true;
+    const refreshTrackedOrder = async () => {
+      try {
+        const res = await ecommerceApi.get<{ order: Order }>(
+          `/orders/${encodeURIComponent(trackedOrder.id)}`,
+          true
+        );
+        if (active) {
+          setTrackedOrder((current) =>
+            current?.id === res.order.id
+              ? { ...res.order, items: res.order.items || current.items }
+              : current
+          );
+        }
+      } catch {
+        // Keep the last known tracking status during brief connection failures.
+      }
+    };
+    const timer = window.setInterval(refreshTrackedOrder, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [page, user, trackedOrder?.id]);
 
   useEffect(() => {
     if (authInitializing) return;
@@ -555,7 +589,8 @@ export const EcommerceApp: React.FC<{
             Kanso Goods
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-600">
+          {page !== 'admin' && (
+  <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-600">
             <button
               type="button"
               onClick={() => setPage('shop')}
@@ -592,17 +627,17 @@ export const EcommerceApp: React.FC<{
             >
               Email History
             </button>
-            <button
-              type="button"
-              onClick={() => setPage('admin')}
-              className={`hover:text-zinc-900 transition-colors whitespace-nowrap shrink-0 ${
-                page === 'admin' ? 'text-zinc-900 underline underline-offset-4' : ''
-              }`}
-            >
-              Store Admin
-            </button>
+            {user?.role === 'admin' && (
+  <button
+    type="button"
+    onClick={() => setPage('admin')}
+    className="hover:text-zinc-900 transition-colors whitespace-nowrap shrink-0"
+  >
+    Store Admin
+  </button>
+)}
           </nav>
-
+        )}
           <div className="flex items-center gap-3 shrink-0">
             {user?.role === 'customer' ? (
               <button
@@ -1233,6 +1268,7 @@ export const EcommerceApp: React.FC<{
               >
                 <option value="Simulated Card •••• 4242">Simulated Card •••• 4242</option>
                 <option value="Simulated Bank Transfer">Simulated Bank Transfer</option>
+                <option value="Demo Test Order (Simulated)">Demo Test Order (Simulated)</option>
               </select>
             </div>
 
@@ -1450,6 +1486,9 @@ export const EcommerceApp: React.FC<{
           </h1>
           <p className="text-sm text-zinc-600 mb-6">
             Enter your unique Kanso Goods Order ID to inspect verified fulfillment status.
+          </p>
+          <p className="text-xs text-amber-800 mb-5">
+            Demo tracking statuses are simulations only and do not indicate actual shipment or delivery.
           </p>
 
           <form onSubmit={handleLookupOrder} className="flex gap-3 mb-8">

@@ -8,10 +8,12 @@ import { phishingRouter } from './backend/api/phishingRoutes.ts';
 import { env } from './backend/config/env.ts';
 import { seedEcommerceDatabase } from './backend/database/ecommerceDb.ts';
 import { seedPhishingDatabase } from './backend/database/phishingDb.ts';
+import { resumeAutomaticTestOrderProgressions } from './backend/api/ecommerceRoutes.ts';
 
 async function startServer() {
   seedEcommerceDatabase();
   seedPhishingDatabase();
+  resumeAutomaticTestOrderProgressions();
 
   const app = express();
   app.set('trust proxy', 1);
