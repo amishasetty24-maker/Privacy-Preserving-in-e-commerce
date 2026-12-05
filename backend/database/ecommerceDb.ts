@@ -3,6 +3,10 @@ import fs from 'fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'path';
 import { env } from '../config/env.ts';
+import { buildOrderTrackingUrl } from '../services/customerEmailLinks.ts';
+import { migrateFeedbackSchema } from './feedbackSchema.ts';
+import { migratePaymentInvoiceSchema } from './paymentInvoiceSchema.ts';
+import { migrateReturnsRefundsSchema } from './returnsRefundsSchema.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -173,6 +177,10 @@ ecommerceDb.exec(`
     FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
   );
 `);
+
+migrateFeedbackSchema(ecommerceDb);
+migratePaymentInvoiceSchema(ecommerceDb);
+migrateReturnsRefundsSchema(ecommerceDb);
 
 function ensureEcommerceColumn(table: string, column: string, definition: string): void {
   const cols = ecommerceDb.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -408,7 +416,7 @@ export function seedEcommerceDatabase(): void {
         )
         .run(sampleOrderId, firstProduct.id, firstProduct.name, firstProduct.price);
 
-      const trackingUrl = `${env.appUrl}/?app=ecommerce&track=${sampleOrderId}`;
+      const trackingUrl = buildOrderTrackingUrl(sampleOrderId);
       const sampleSubject = `Order ${sampleOrderId} Update: SHIPPED — Kanso Goods`;
       const sampleBodyText = [
         `Hello Alex Rivera,`,

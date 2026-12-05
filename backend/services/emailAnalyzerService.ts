@@ -1,5 +1,6 @@
 import { simpleParser } from 'mailparser';
 import type { OrderStatus } from './emailService.ts';
+import { isFeedbackCategory, type FeedbackCategory } from '../../shared/feedbackCategories.ts';
 
 export interface ParsedEmailFields {
   senderEmail: string;
@@ -7,6 +8,26 @@ export interface ParsedEmailFields {
   subject: string;
   bodyText: string;
   urls: string[];
+  communicationCategory:
+    | 'ORDER_AND_DELIVERY'
+    | 'FEEDBACK_AND_REVIEWS'
+    | 'PAYMENTS_AND_INVOICES'
+    | 'RETURNS_AND_REFUNDS'
+    | 'UNKNOWN';
+  feedbackInvitationId: string | null;
+  feedbackCategory: FeedbackCategory | null;
+  feedbackUrl: string | null;
+  transactionReference: string | null;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  returnRequestId: string | null;
+  refundReference: string | null;
+  claimedReturnStatus: string | null;
+  claimedRefundStatus: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  claimedRefundAmount: number | null;
+  claimedRefundCurrency: string | null;
+  claimedReturnReason: string | null;
+  refundClaimed: boolean;
   orderId: string | null;
   claimedStatus: OrderStatus | null;
   claimedStatusRaw: string | null;
@@ -61,11 +82,190 @@ function extractUrls(text: string, html?: string): string[] {
     const hrefRegex = /href=["'](https?:\/\/[^"']+)["']/gi;
     let match: RegExpExecArray | null;
     while ((match = hrefRegex.exec(html)) !== null) {
-      urls.add(match[1].trim());
+      urls.add(match[1].trim().replace(/&amp;/gi, '&'));
     }
   }
 
   return Array.from(urls);
+}
+
+function getFeedbackLinkCandidates(urls: string[]): string[] {
+  return urls.filter((rawUrl) => {
+    try {
+      const url = new URL(rawUrl.replace(/&amp;/gi, '&'));
+      return (
+        url.searchParams.has('feedback_invitation') ||
+        /\/(?:feedback|reviews?)(?:\/|$)/i.test(url.pathname)
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
+function extractFeedbackDetails(
+  subject: string,
+  body: string,
+  urls: string[],
+  orderId: string | null,
+  paymentInvoiceIntent: boolean,
+  returnsRefundIntent: boolean
+): {
+  communicationCategory: ParsedEmailFields['communicationCategory'];
+  feedbackInvitationId: string | null;
+  feedbackCategory: FeedbackCategory | null;
+  feedbackUrl: string | null;
+} {
+  const candidates = getFeedbackLinkCandidates(urls);
+  const invitationIds = new Set<string>();
+  for (const rawUrl of candidates) {
+    try {
+      const id = new URL(rawUrl.replace(/&amp;/gi, '&')).searchParams.get('feedback_invitation');
+      if (id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) {
+        invitationIds.add(id);
+      }
+    } catch {
+      // Invalid links remain available to static URL inspection but cannot identify an invitation.
+    }
+  }
+
+  const intentPresent = /\b(?:feedback|review|rate your order|share your experience)\b/i.test(
+    `${subject}\n${body}`
+  );
+  const claimedCategory = `${subject}\n${body}`.match(
+    /\bfeedback category\s*:\s*([A-Z_]+)\b/i
+  )?.[1]?.toUpperCase();
+  const isFeedback = invitationIds.size === 1 || (intentPresent && (Boolean(orderId) || candidates.length > 0));
+  const isExplicitFeedbackInvitation = invitationIds.size === 1;
+
+  return {
+    communicationCategory: isExplicitFeedbackInvitation
+      ? 'FEEDBACK_AND_REVIEWS'
+      : returnsRefundIntent
+        ? 'RETURNS_AND_REFUNDS'
+        : isFeedback
+          ? 'FEEDBACK_AND_REVIEWS'
+        : paymentInvoiceIntent
+          ? 'PAYMENTS_AND_INVOICES'
+          : orderId
+            ? 'ORDER_AND_DELIVERY'
+            : 'UNKNOWN',
+    feedbackInvitationId: invitationIds.size === 1 ? Array.from(invitationIds)[0] : null,
+    feedbackCategory: claimedCategory && isFeedbackCategory(claimedCategory) ? claimedCategory : null,
+    feedbackUrl: candidates.length === 1 ? candidates[0] : null,
+  };
+}
+
+function extractPaymentInvoiceDetails(subject: string, body: string): {
+  transactionReference: string | null;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  hasPaymentInvoiceIntent: boolean;
+} {
+  const combined = `${subject}\n${body}`;
+  const transactionReference =
+    combined.match(
+      /\b(?:transaction\s+(?:reference|ref|id|number|no\.?)|txn\s*(?:ref|id|no\.?)|payment\s+reference)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{5,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const invoiceNumber =
+    combined.match(
+      /\binvoice\s*(?:number|no\.?|#)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{3,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const rawInvoiceDate = combined.match(/\binvoice\s+date\s*[:=]\s*([^\r\n,;]+)/i)?.[1]?.trim();
+  let invoiceDate: string | null = null;
+  if (rawInvoiceDate) {
+    const isoDate = rawInvoiceDate.match(/^(\d{4}-\d{2}-\d{2})\b/)?.[1];
+    if (isoDate && !Number.isNaN(Date.parse(`${isoDate}T00:00:00Z`))) {
+      invoiceDate = isoDate;
+    } else {
+      const parsed = new Date(rawInvoiceDate);
+      if (!Number.isNaN(parsed.getTime())) invoiceDate = parsed.toISOString().slice(0, 10);
+    }
+  }
+  const hasPaymentInvoiceIntent =
+    /\b(?:invoice|transaction\s+(?:reference|ref|id|number|no\.?)|txn\s*(?:ref|id|no\.?)|payment\s+receipt)\b/i.test(
+      combined
+    );
+
+  return {
+    transactionReference,
+    invoiceNumber,
+    invoiceDate,
+    hasPaymentInvoiceIntent,
+  };
+}
+
+function extractReturnsRefundDetails(subject: string, body: string): {
+  returnRequestId: string | null;
+  refundReference: string | null;
+  claimedReturnStatus: string | null;
+  claimedRefundStatus: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  claimedRefundAmount: number | null;
+  claimedRefundCurrency: string | null;
+  claimedReturnReason: string | null;
+  refundClaimed: boolean;
+  hasReturnsRefundIntent: boolean;
+} {
+  const combined = `${subject}\n${body}`;
+  const returnRequestId =
+    combined.match(
+      /\breturn\s+request\s+(?:id|number|no\.?|#)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{5,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const refundReference =
+    combined.match(
+      /\brefund\s+(?:reference|ref|id|number|no\.?)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{5,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const explicitReturnStatus = combined.match(
+    /\breturn\s+status\s*[:=]\s*(REQUESTED|APPROVED|REJECTED|RETURN_RECEIVED|REFUND_PENDING|REFUNDED)\b/i
+  )?.[1]?.toUpperCase();
+  const returnPhrase = combined.match(
+    /\breturn\s+request\s+(?:has\s+been\s+|was\s+)?(approved|rejected|received|requested)\b/i
+  )?.[1]?.toUpperCase();
+  const claimedReturnStatus =
+    explicitReturnStatus ||
+    (returnPhrase === 'RECEIVED'
+      ? 'RETURN_RECEIVED'
+      : returnPhrase || null);
+  const explicitRefundStatus = combined.match(
+    /\brefund\s+status\s*[:=]\s*(PENDING|COMPLETED|FAILED)\b/i
+  )?.[1]?.toUpperCase();
+  const claimedRefundStatus = (explicitRefundStatus ||
+    (/\brefund\s+(?:has\s+been\s+)?(?:initiated|pending)\b/i.test(combined)
+      ? 'PENDING'
+      : /\brefund\s+(?:has\s+been\s+)?(?:completed|complete|refunded)\b/i.test(combined)
+        ? 'COMPLETED'
+        : /\brefund\s+(?:has\s+been\s+)?failed\b/i.test(combined)
+          ? 'FAILED'
+          : null)) as 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  const amountMatch = combined.match(
+    /\brefund\s+amount\s*[:=]?\s*(?:(USD|INR|EUR|GBP)\s*)?([$€£₹])?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i
+  );
+  const parsedAmount = amountMatch ? Number(amountMatch[3].replace(/,/g, '')) : NaN;
+  const claimedRefundAmount = Number.isFinite(parsedAmount) ? parsedAmount : null;
+  const symbol = amountMatch?.[2];
+  const claimedRefundCurrency =
+    amountMatch?.[1]?.toUpperCase() ||
+    (symbol === '$' ? 'USD' : symbol === '€' ? 'EUR' : symbol === '£' ? 'GBP' : symbol === '₹' ? 'INR' : null);
+  const claimedReturnReason =
+    combined.match(/\breturn\s+reason\s*[:=]\s*([^\r\n]+)/i)?.[1]?.trim().slice(0, 300) || null;
+  const hasReturnsRefundIntent =
+    /\breturn\s+request\b|\breturn\s+(?:status|approved|rejected|received|request|items?)\b|\brefund\s+(?:reference|ref|status|amount|initiated|pending|completed|complete|failed)\b/i.test(
+      combined
+    );
+  return {
+    returnRequestId,
+    refundReference,
+    claimedReturnStatus,
+    claimedRefundStatus,
+    claimedRefundAmount,
+    claimedRefundCurrency,
+    claimedReturnReason,
+    refundClaimed:
+      /\brefund\s+(?:reference|ref|id|number|no\.?|status|amount|initiated|pending|completed|complete|failed|refunded)\b|\breturn\s+status\s*[:=]\s*(?:REFUND_PENDING|REFUNDED)\b/i.test(
+        combined
+      ),
+    hasReturnsRefundIntent,
+  };
 }
 
 function extractOrderId(subject: string, body: string): string | null {
@@ -227,6 +427,16 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
 
   const urls = extractUrls(bodyText, htmlBody);
   const orderId = extractOrderId(subject, bodyText);
+  const paymentInvoiceDetails = extractPaymentInvoiceDetails(subject, bodyText);
+  const returnsRefundDetails = extractReturnsRefundDetails(subject, bodyText);
+  const feedbackDetails = extractFeedbackDetails(
+    subject,
+    bodyText,
+    urls,
+    orderId,
+    paymentInvoiceDetails.hasPaymentInvoiceIntent,
+    returnsRefundDetails.hasReturnsRefundIntent
+  );
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText);
   const claimedEvent = extractClaimedEvent(subject, bodyText);
   const business = extractBusinessDetails(subject, bodyText);
@@ -247,6 +457,18 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
     subject,
     bodyText,
     urls,
+    ...feedbackDetails,
+    transactionReference: paymentInvoiceDetails.transactionReference,
+    invoiceNumber: paymentInvoiceDetails.invoiceNumber,
+    invoiceDate: paymentInvoiceDetails.invoiceDate,
+    returnRequestId: returnsRefundDetails.returnRequestId,
+    refundReference: returnsRefundDetails.refundReference,
+    claimedReturnStatus: returnsRefundDetails.claimedReturnStatus,
+    claimedRefundStatus: returnsRefundDetails.claimedRefundStatus,
+    claimedRefundAmount: returnsRefundDetails.claimedRefundAmount,
+    claimedRefundCurrency: returnsRefundDetails.claimedRefundCurrency,
+    claimedReturnReason: returnsRefundDetails.claimedReturnReason,
+    refundClaimed: returnsRefundDetails.refundClaimed,
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,
@@ -398,6 +620,16 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
 
   const urls = extractUrls(normalized);
   const orderId = extractOrderId(subject, bodyText || normalized);
+  const paymentInvoiceDetails = extractPaymentInvoiceDetails(subject, bodyText || normalized);
+  const returnsRefundDetails = extractReturnsRefundDetails(subject, bodyText || normalized);
+  const feedbackDetails = extractFeedbackDetails(
+    subject,
+    bodyText || normalized,
+    urls,
+    orderId,
+    paymentInvoiceDetails.hasPaymentInvoiceIntent,
+    returnsRefundDetails.hasReturnsRefundIntent
+  );
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText || normalized);
   const claimedEvent = extractClaimedEvent(subject, bodyText || normalized);
   const business = extractBusinessDetails(subject, bodyText || normalized);
@@ -413,6 +645,18 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     subject,
     bodyText: stripHtmlSafely(bodyText || normalized),
     urls,
+    ...feedbackDetails,
+    transactionReference: paymentInvoiceDetails.transactionReference,
+    invoiceNumber: paymentInvoiceDetails.invoiceNumber,
+    invoiceDate: paymentInvoiceDetails.invoiceDate,
+    returnRequestId: returnsRefundDetails.returnRequestId,
+    refundReference: returnsRefundDetails.refundReference,
+    claimedReturnStatus: returnsRefundDetails.claimedReturnStatus,
+    claimedRefundStatus: returnsRefundDetails.claimedRefundStatus,
+    claimedRefundAmount: returnsRefundDetails.claimedRefundAmount,
+    claimedRefundCurrency: returnsRefundDetails.claimedRefundCurrency,
+    claimedReturnReason: returnsRefundDetails.claimedReturnReason,
+    refundClaimed: returnsRefundDetails.refundClaimed,
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,

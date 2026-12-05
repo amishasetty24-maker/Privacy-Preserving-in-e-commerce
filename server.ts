@@ -59,7 +59,11 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        allowedHosts: true,
+        allowedHosts: [
+          new URL(env.appBaseUrl).hostname,
+          'localhost',
+          '127.0.0.1',
+        ],
         ws: {
           server: httpServer,
         },
@@ -71,7 +75,8 @@ async function startServer() {
   }
 
   httpServer.listen(env.port, '0.0.0.0', () => {
-    console.log(`Privacy-Preserving Email Phishing Detection System running at http://localhost:${env.port}`);
+    console.info(`Effective APP_BASE_URL=${env.appBaseUrl} (source: ${env.appBaseUrlSource})`);
+    console.log(`Privacy-Preserving Email Phishing Detection System listening on 0.0.0.0:${env.port}`);
   });
 }
 

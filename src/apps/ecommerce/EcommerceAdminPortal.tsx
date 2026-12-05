@@ -13,6 +13,9 @@ import {
   XCircle,
   Mail,
   Send,
+  Search,
+  Star,
+  Eye,
   X,
   Play,
   Square,
@@ -25,7 +28,13 @@ import type {
   Product,
   SmtpStatusSummary,
   SmtpTestResult,
+  ReturnRequestRecord,
 } from '../../types/index.ts';
+import {
+  FEEDBACK_CATEGORIES,
+  getFeedbackCategory,
+  type FeedbackCategory,
+} from '../../../shared/feedbackCategories.ts';
 
 interface AdminStats {
   total_customers: number;
@@ -48,6 +57,33 @@ interface DemoTrackingSnapshot {
   next_status: Extract<OrderStatus, 'SHIPPED' | 'OUT_FOR_DELIVERY' | 'DELIVERED'>;
   scheduled_at: string;
   interval_ms: number;
+}
+
+interface FeedbackCustomer {
+  id: number;
+  name: string;
+  email: string;
+}
+
+interface AdminFeedbackInvitation {
+  invitation_id: string;
+  customer_id: number;
+  customer_name: string;
+  customer_email: string;
+  order_id: string | null;
+  category: FeedbackCategory;
+  custom_question: string | null;
+  custom_message: string | null;
+  created_at: string;
+  sent_at: string | null;
+  expires_at: string;
+  status: string;
+  email_delivery_status: string;
+  delivery_error: string;
+  feedback_rating: number | null;
+  feedback_text: string | null;
+  feedback_created_at: string | null;
+  feedback_submitted: boolean;
 }
 
 const ORDER_STATUSES: OrderStatus[] = [
@@ -80,7 +116,7 @@ export const EcommerceAdminPortal: React.FC<{
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  const [tab, setTab] = useState<'orders' | 'products' | 'security' | 'smtp'>('orders');
+  const [tab, setTab] = useState<'orders' | 'products' | 'feedback' | 'returns' | 'security' | 'smtp'>('orders');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -98,6 +134,23 @@ export const EcommerceAdminPortal: React.FC<{
   const [demoClock, setDemoClock] = useState(Date.now());
   const [bannerMessage, setBannerMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
+  const [feedbackCustomers, setFeedbackCustomers] = useState<FeedbackCustomer[]>([]);
+  const [feedbackInvitations, setFeedbackInvitations] = useState<AdminFeedbackInvitation[]>([]);
+  const [feedbackSearch, setFeedbackSearch] = useState('');
+  const [selectedFeedbackCustomer, setSelectedFeedbackCustomer] = useState('');
+  const [feedbackCategory, setFeedbackCategory] = useState<FeedbackCategory>('OVERALL_EXPERIENCE');
+  const [feedbackOrderId, setFeedbackOrderId] = useState('');
+  const [feedbackQuestion, setFeedbackQuestion] = useState('');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState('ALL');
+  const [feedbackSubmissionFilter, setFeedbackSubmissionFilter] = useState('ALL');
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestRecord[]>([]);
+  const [returnSearch, setReturnSearch] = useState('');
+  const [returnLoading, setReturnLoading] = useState(false);
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
 
   // Product form modal state
   const [showProductForm, setShowProductForm] = useState(false);
@@ -153,6 +206,195 @@ export const EcommerceAdminPortal: React.FC<{
   }, [adminUser]);
 
   const hasActiveDemo = Object.keys(demoSchedulers).length > 0;
+
+  const loadFeedbackManagement = async () => {
+    const params = new URLSearchParams({
+      category: feedbackCategoryFilter,
+      submission_status: feedbackSubmissionFilter,
+    });
+    const customerParams = new URLSearchParams({ search: feedbackSearch });
+    const [customerResult, invitationResult] = await Promise.all([
+      ecommerceApi.get<{ customers: FeedbackCustomer[] }>(
+        `/admin/feedback-customers?${customerParams.toString()}`,
+        true
+      ),
+      ecommerceApi.get<{ invitations: AdminFeedbackInvitation[] }>(
+        `/admin/feedback-invitations?${params.toString()}`,
+        true
+      ),
+    ]);
+    setFeedbackCustomers(customerResult.customers);
+    setFeedbackInvitations(invitationResult.invitations);
+    setSelectedFeedbackCustomer((current) =>
+      current && customerResult.customers.some((customer) => String(customer.id) === current)
+        ? current
+        : String(customerResult.customers[0]?.id || '')
+    );
+  };
+
+  const loadReturnManagement = async () => {
+    const params = new URLSearchParams({ search: returnSearch });
+    const result = await ecommerceApi.get<{ return_requests: ReturnRequestRecord[] }>(
+      `/admin/returns?${params.toString()}`,
+      true
+    );
+    setReturnRequests(result.return_requests);
+  };
+
+  useEffect(() => {
+    if (tab !== 'returns' || adminUser?.role !== 'admin') return;
+    let active = true;
+    setReturnLoading(true);
+    const timer = window.setTimeout(() => {
+      loadReturnManagement()
+        .catch((err) => {
+          if (active) {
+            setErrorMessage(err instanceof Error ? err.message : 'Failed to load return management.');
+          }
+        })
+        .finally(() => {
+          if (active) setReturnLoading(false);
+        });
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [tab, adminUser, returnSearch]);
+
+  const updateReturnStatus = async (
+    returnRequestId: string,
+    status: 'APPROVED' | 'REJECTED' | 'RETURN_RECEIVED',
+    reason?: string
+  ) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.patch(
+        `/admin/returns/${encodeURIComponent(returnRequestId)}/status`,
+        { status, reason },
+        true
+      );
+      setBannerMessage(`Return request ${returnRequestId} updated to ${status}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to update the return request.');
+    }
+  };
+
+  const initiateReturnRefund = async (returnRequestId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.post(`/admin/returns/${encodeURIComponent(returnRequestId)}/refund`, {}, true);
+      setBannerMessage(`Simulated refund initiated for return request ${returnRequestId}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to initiate the simulated refund.');
+    }
+  };
+
+  const completeReturnRefund = async (returnRequestId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.post(
+        `/admin/returns/${encodeURIComponent(returnRequestId)}/refund/complete`,
+        {},
+        true
+      );
+      setBannerMessage(`Simulated refund completed for return request ${returnRequestId}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to complete the simulated refund.');
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'feedback' || adminUser?.role !== 'admin') return;
+    let active = true;
+    setFeedbackLoading(true);
+    const timer = window.setTimeout(() => {
+      loadFeedbackManagement()
+        .catch((err) => {
+          if (active) {
+            setErrorMessage(err instanceof Error ? err.message : 'Failed to load feedback management.');
+          }
+        })
+        .finally(() => {
+          if (active) setFeedbackLoading(false);
+        });
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    tab,
+    adminUser,
+    feedbackSearch,
+    feedbackCategoryFilter,
+    feedbackSubmissionFilter,
+  ]);
+
+  const handleSendFeedbackInvitation = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setErrorMessage('');
+    setBannerMessage('');
+    setFeedbackSending(true);
+    try {
+      const result = await ecommerceApi.post<{
+        feedback_invitation: { delivered: boolean; category: FeedbackCategory };
+      }>(
+        '/admin/feedback-invitations',
+        {
+          customer_id: Number(selectedFeedbackCustomer),
+          category: feedbackCategory,
+          custom_question: feedbackQuestion,
+          custom_message: feedbackMessage,
+          order_id: feedbackOrderId || null,
+        },
+        true
+      );
+      if (!result.feedback_invitation.delivered) {
+        throw new Error('The SMTP server did not accept the feedback invitation.');
+      }
+      setBannerMessage(
+        `Feedback invitation sent for ${getFeedbackCategory(result.feedback_invitation.category)?.label}.`
+      );
+      setFeedbackQuestion('');
+      setFeedbackMessage('');
+      setFeedbackOrderId('');
+      await loadFeedbackManagement();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to send feedback invitation.');
+      await loadFeedbackManagement().catch((loadError) => {
+        setErrorMessage(
+          `${err instanceof Error ? err.message : 'Feedback invitation send failed.'} ${
+            loadError instanceof Error ? `Feedback list refresh failed: ${loadError.message}` : ''
+          }`.trim()
+        );
+      });
+    } finally {
+      setFeedbackSending(false);
+    }
+  };
+
+  const handleRevokeFeedbackInvitation = async (invitationId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.post(
+        `/admin/feedback-invitations/${encodeURIComponent(invitationId)}/revoke`,
+        {},
+        true
+      );
+      setBannerMessage('Feedback invitation revoked.');
+      await loadFeedbackManagement();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to revoke feedback invitation.');
+    }
+  };
 
   useEffect(() => {
     if (!hasActiveDemo || adminUser?.role !== 'admin') return;
@@ -647,6 +889,24 @@ export const EcommerceAdminPortal: React.FC<{
           </button>
           <button
             type="button"
+            onClick={() => setTab('feedback')}
+            className={`px-4 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'feedback' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+          >
+            Feedback Management
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('returns')}
+            className={`px-4 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'returns' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+          >
+            Returns Management
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('security')}
             className={`px-4 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               tab === 'security' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
@@ -852,6 +1112,294 @@ export const EcommerceAdminPortal: React.FC<{
         </div>
       )}
 
+      {tab === 'feedback' && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          <form
+            onSubmit={handleSendFeedbackInvitation}
+            className="xl:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4"
+          >
+            <div>
+              <p className="text-xs font-medium text-amber-800 mb-1">Customer feedback</p>
+              <h2 className="font-display-store text-lg font-semibold text-zinc-900">
+                Send Feedback Invitation
+              </h2>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 mb-1">Find customer</label>
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
+                <input
+                  type="search"
+                  value={feedbackSearch}
+                  onChange={(event) => setFeedbackSearch(event.target.value)}
+                  placeholder="Search name or email"
+                  className="w-full pl-9 pr-3 py-2 text-sm border border-stone-300 rounded-lg"
+                />
+              </div>
+              <select
+                required
+                value={selectedFeedbackCustomer}
+                onChange={(event) => {
+                  setSelectedFeedbackCustomer(event.target.value);
+                  setFeedbackOrderId('');
+                }}
+                className="mt-2 w-full px-3 py-2 text-sm border border-stone-300 rounded-lg bg-white"
+              >
+                <option value="">Select a customer</option>
+                {feedbackCustomers.map((customer) => (
+                  <option key={customer.id} value={customer.id}>
+                    {customer.name} · {customer.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                Feedback category
+              </label>
+              <select
+                value={feedbackCategory}
+                onChange={(event) => setFeedbackCategory(event.target.value as FeedbackCategory)}
+                className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg bg-white"
+              >
+                {FEEDBACK_CATEGORIES.map((category) => (
+                  <option key={category.value} value={category.value}>
+                    {category.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                Optional order reference
+              </label>
+              <select
+                value={feedbackOrderId}
+                onChange={(event) => setFeedbackOrderId(event.target.value)}
+                className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg bg-white"
+              >
+                <option value="">No order reference</option>
+                {orders
+                  .filter((order) => String(order.user_id) === selectedFeedbackCustomer)
+                  .map((order) => (
+                    <option key={order.id} value={order.id}>
+                      {order.id} · {order.status}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                Custom question (optional)
+              </label>
+              <textarea
+                value={feedbackQuestion}
+                onChange={(event) => setFeedbackQuestion(event.target.value)}
+                maxLength={500}
+                rows={2}
+                className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg resize-y"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-700 mb-1">
+                Optional message
+              </label>
+              <textarea
+                value={feedbackMessage}
+                onChange={(event) => setFeedbackMessage(event.target.value)}
+                maxLength={2000}
+                rows={3}
+                className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg resize-y"
+              />
+            </div>
+            <div className="rounded-lg border border-stone-200 bg-stone-50 p-4 text-sm">
+              <p className="font-medium text-zinc-900">Invitation preview</p>
+              <p className="mt-2 text-xs text-zinc-600">
+                To: {feedbackCustomers.find(
+                  (customer) => String(customer.id) === selectedFeedbackCustomer
+                )?.email || 'Select a customer'}
+              </p>
+              <p className="mt-1 text-xs text-zinc-600">
+                Category: {getFeedbackCategory(feedbackCategory)?.label}
+              </p>
+              <ul className="mt-2 list-disc pl-5 text-xs text-zinc-600 space-y-1">
+                {getFeedbackCategory(feedbackCategory)?.questions.map((question) => (
+                  <li key={question}>{question}</li>
+                ))}
+              </ul>
+              {feedbackQuestion.trim() && (
+                <p className="mt-2 text-xs font-medium text-zinc-800">{feedbackQuestion}</p>
+              )}
+              {feedbackMessage.trim() && (
+                <p className="mt-2 text-xs text-zinc-600">{feedbackMessage}</p>
+              )}
+              <p className="mt-3 text-xs text-zinc-500">
+                A secure, expiring invitation link is generated when sent.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={
+                feedbackSending ||
+                feedbackLoading ||
+                !selectedFeedbackCustomer ||
+                adminUser?.role !== 'admin'
+              }
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-zinc-900 text-white text-sm font-medium rounded-lg hover:bg-zinc-800 disabled:opacity-50"
+            >
+              <Send className="w-4 h-4" />
+              {feedbackSending ? 'Sending invitation…' : 'Send Feedback Invitation'}
+            </button>
+          </form>
+
+          <section className="xl:col-span-7 bg-white border border-stone-200 rounded-xl overflow-hidden">
+            <div className="flex flex-wrap items-end justify-between gap-3 p-5 border-b border-stone-200">
+              <div>
+                <h2 className="font-display-store text-lg font-semibold text-zinc-900">
+                  Invitations and Responses
+                </h2>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Customer details and written responses are visible to administrators only.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <select
+                  aria-label="Filter by feedback category"
+                  value={feedbackCategoryFilter}
+                  onChange={(event) => setFeedbackCategoryFilter(event.target.value)}
+                  className="px-2.5 py-2 text-xs border border-stone-300 rounded-md bg-white"
+                >
+                  <option value="ALL">All categories</option>
+                  {FEEDBACK_CATEGORIES.map((category) => (
+                    <option key={category.value} value={category.value}>
+                      {category.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter by feedback submission"
+                  value={feedbackSubmissionFilter}
+                  onChange={(event) => setFeedbackSubmissionFilter(event.target.value)}
+                  className="px-2.5 py-2 text-xs border border-stone-300 rounded-md bg-white"
+                >
+                  <option value="ALL">All submissions</option>
+                  <option value="SUBMITTED">Submitted</option>
+                  <option value="NOT_SUBMITTED">Not submitted</option>
+                </select>
+              </div>
+            </div>
+            {feedbackLoading ? (
+              <p className="p-6 text-sm text-zinc-500">Loading feedback records…</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-medium text-zinc-600">
+                      <th className="py-3 px-3">Customer</th>
+                      <th className="py-3 px-3">Category / Created</th>
+                      <th className="py-3 px-3">Email / Invitation</th>
+                      <th className="py-3 px-3">Feedback</th>
+                      <th className="py-3 px-3">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-200 text-xs">
+                    {feedbackInvitations.map((invitation) => (
+                      <React.Fragment key={invitation.invitation_id}>
+                        <tr className="align-top hover:bg-stone-50/70">
+                          <td className="py-3 px-3">
+                            <p className="font-medium text-zinc-900">{invitation.customer_name}</p>
+                            <p className="text-zinc-500">{invitation.customer_email}</p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p className="text-zinc-900">
+                              {getFeedbackCategory(invitation.category)?.label}
+                            </p>
+                            <p className="mt-1 text-zinc-500">
+                              {new Date(invitation.created_at).toLocaleString()}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3">
+                            <p>Email: {invitation.email_delivery_status}</p>
+                            <p className="mt-1">Invitation: {invitation.status}</p>
+                            {invitation.delivery_error && (
+                              <p className="mt-1 max-w-48 text-red-700">{invitation.delivery_error}</p>
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            {invitation.feedback_submitted ? (
+                              <>
+                                <p className="inline-flex items-center gap-1 text-emerald-800">
+                                  <Star className="w-3 h-3" />
+                                  {invitation.feedback_rating}/5
+                                </p>
+                                <p className="mt-1 text-zinc-500">
+                                  {invitation.feedback_created_at
+                                    ? new Date(invitation.feedback_created_at).toLocaleString()
+                                    : ''}
+                                </p>
+                              </>
+                            ) : (
+                              <span className="text-zinc-500">Not submitted</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {invitation.feedback_submitted && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedFeedbackId((current) =>
+                                    current === invitation.invitation_id
+                                      ? null
+                                      : invitation.invitation_id
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 text-amber-800 hover:underline"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                {expandedFeedbackId === invitation.invitation_id ? 'Hide' : 'Read'}
+                              </button>
+                            )}
+                            {!invitation.feedback_submitted &&
+                              ['PENDING', 'SENT', 'FAILED'].includes(invitation.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRevokeFeedbackInvitation(invitation.invitation_id)
+                                  }
+                                  className="ml-2 text-red-700 hover:underline"
+                                >
+                                  Revoke
+                                </button>
+                              )}
+                          </td>
+                        </tr>
+                        {expandedFeedbackId === invitation.invitation_id && (
+                          <tr className="bg-stone-50">
+                            <td colSpan={5} className="px-4 py-3 text-sm text-zinc-700">
+                              <p className="font-medium">Customer response</p>
+                              <p className="mt-1 whitespace-pre-wrap">
+                                {invitation.feedback_text || 'No written comment.'}
+                              </p>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    ))}
+                    {feedbackInvitations.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-sm text-zinc-500">
+                          No feedback invitations match these filters.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
       {/* Products Tab */}
       {tab === 'products' && (
         <div className="bg-white border border-stone-200 rounded-xl overflow-hidden">
@@ -903,6 +1451,152 @@ export const EcommerceAdminPortal: React.FC<{
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'returns' && (
+        <section className="space-y-5">
+          <div className="bg-white border border-stone-200 rounded-xl p-5">
+            <label className="relative block max-w-xl">
+              <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
+              <input
+                type="search"
+                value={returnSearch}
+                onChange={(event) => setReturnSearch(event.target.value)}
+                placeholder="Search customer name, email, or order ID"
+                className="w-full pl-9 pr-3 py-2 text-sm border border-stone-300 rounded-lg"
+              />
+            </label>
+            <p className="mt-3 text-xs text-zinc-500">
+              Refunds are simulated prototype operations; no bank or payment gateway is contacted.
+            </p>
+          </div>
+          {returnLoading ? (
+            <div className="bg-white border border-stone-200 rounded-xl p-8 text-sm text-zinc-500">
+              Loading return requests...
+            </div>
+          ) : returnRequests.length === 0 ? (
+            <div className="bg-white border border-stone-200 rounded-xl p-8 text-sm text-zinc-500">
+              No return requests found.
+            </div>
+          ) : (
+            returnRequests.map((request) => (
+              <article key={request.id} className="bg-white border border-stone-200 rounded-xl p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-mono-data text-sm font-semibold text-zinc-900">
+                      Return {request.id}
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-600">
+                      {request.customer_name} · {request.customer_email} · Order {request.order_id}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Created {new Date(request.created_at).toLocaleString()}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 bg-amber-50 text-amber-800 rounded-full text-xs font-semibold">
+                    {request.status}
+                  </span>
+                </div>
+                <div className="mt-4 grid md:grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-700">Reason</p>
+                    <p className="text-zinc-600">{request.reason}</p>
+                    {request.description && <p className="mt-1 text-xs text-zinc-500">{request.description}</p>}
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-700">Requested items</p>
+                    <ul className="text-zinc-600">
+                      {request.items.map((item) => (
+                        <li key={item.id}>
+                          {item.product_name} × {item.quantity} · ${item.requested_return_amount.toFixed(2)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                {request.refund_reference && (
+                  <div className="mt-3 p-3 bg-blue-50 rounded-lg text-xs text-blue-900">
+                    Simulated refund {request.refund_reference} · {request.refund_currency} {request.refund_amount?.toFixed(2)} · {request.refund_status}
+                    {request.transaction_reference ? ` · Original transaction ${request.transaction_reference}` : ''}
+                  </div>
+                )}
+                <div className="mt-4 flex flex-wrap items-end gap-3">
+                  {request.status === 'REQUESTED' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void updateReturnStatus(request.id, 'APPROVED')}
+                        className="px-3 py-2 bg-emerald-700 text-white rounded-lg text-xs"
+                      >
+                        Approve
+                      </button>
+                      <label className="text-xs text-zinc-600">
+                        Rejection reason
+                        <input
+                          required
+                          maxLength={500}
+                          value={rejectionReasons[request.id] || ''}
+                          onChange={(event) =>
+                            setRejectionReasons((current) => ({ ...current, [request.id]: event.target.value }))
+                          }
+                          className="mt-1 block px-3 py-2 border border-stone-300 rounded-lg"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={!rejectionReasons[request.id]?.trim()}
+                        onClick={() =>
+                          void updateReturnStatus(request.id, 'REJECTED', rejectionReasons[request.id])
+                        }
+                        className="px-3 py-2 bg-red-700 text-white rounded-lg text-xs disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                  {request.status === 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => void updateReturnStatus(request.id, 'RETURN_RECEIVED')}
+                      className="px-3 py-2 bg-zinc-900 text-white rounded-lg text-xs"
+                    >
+                      Mark return received
+                    </button>
+                  )}
+                  {request.status === 'RETURN_RECEIVED' && (
+                    <button
+                      type="button"
+                      onClick={() => void initiateReturnRefund(request.id)}
+                      className="px-3 py-2 bg-amber-700 text-white rounded-lg text-xs"
+                    >
+                      Initiate simulated refund
+                    </button>
+                  )}
+                  {request.status === 'REFUND_PENDING' && request.refund_status === 'PENDING' && (
+                    <button
+                      type="button"
+                      onClick={() => void completeReturnRefund(request.id)}
+                      className="px-3 py-2 bg-emerald-700 text-white rounded-lg text-xs"
+                    >
+                      Complete simulated refund
+                    </button>
+                  )}
+                </div>
+                <div className="mt-4 border-t border-stone-100 pt-3">
+                  <p className="text-xs font-semibold text-zinc-700">Request history</p>
+                  <ol className="mt-2 space-y-1">
+                    {request.history.map((entry, index) => (
+                      <li key={`${entry.new_status}-${index}`} className="text-xs text-zinc-500">
+                        {entry.new_status} · {entry.changed_by_email} · {new Date(entry.changed_at).toLocaleString()}
+                        {entry.reason ? ` · ${entry.reason}` : ''}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </article>
+            ))
+          )}
+        </section>
       )}
 
       {/* Security Events Tab */}

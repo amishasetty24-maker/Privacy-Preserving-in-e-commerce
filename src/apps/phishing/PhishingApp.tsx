@@ -14,6 +14,8 @@ import {
   Download,
   Lock,
   Cloud,
+  Mail,
+  CreditCard,
 } from 'lucide-react';
 import { getPhishingToken, phishingApi, setPhishingToken } from '../../api/client.ts';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton.tsx';
@@ -327,6 +329,10 @@ export const PhishingApp: React.FC<{
   const inspectHistoryRecord = (item: AnalysisHistoryItem) => {
     setAnalysisResult({
       final_result: item.final_result,
+      communication_category:
+        item.checks.communication_category ||
+        item.communication_category ||
+        (item.order_id ? 'ORDER_AND_DELIVERY' : 'UNKNOWN'),
       classification_explanation:
         item.reasons[0] || 'Classification details are not available for this saved analysis.',
       reasons: item.reasons,
@@ -346,6 +352,16 @@ export const PhishingApp: React.FC<{
         claimed_amount: null,
         claimed_currency: null,
         claimed_payment_status: null,
+        transaction_reference: null,
+        invoice_number: null,
+        invoice_date: null,
+        return_request_id: null,
+        refund_reference: null,
+        claimed_return_status: null,
+        claimed_refund_status: null,
+        claimed_refund_amount: null,
+        claimed_refund_currency: null,
+        claimed_return_reason: null,
       },
       checks: item.checks,
     });
@@ -895,6 +911,22 @@ export const PhishingApp: React.FC<{
                         </span>
                       </div>
                       <div>
+                        <span className="text-slate-400 block mb-0.5">Detected Communication Category</span>
+                        <span className="font-mono-data text-slate-100">
+                          {(analysisResult.communication_category ||
+                            analysisResult.checks.communication_category ||
+                            'UNKNOWN') === 'PAYMENTS_AND_INVOICES'
+                            ? 'Payments and Invoices'
+                            : (analysisResult.communication_category ||
+                                analysisResult.checks.communication_category ||
+                                'UNKNOWN') === 'RETURNS_AND_REFUNDS'
+                              ? 'Returns and Refunds'
+                            : (analysisResult.communication_category ||
+                                analysisResult.checks.communication_category ||
+                                'UNKNOWN').replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <div>
                         <span className="text-slate-400 block mb-0.5">Extracted Order ID</span>
                         <span className="font-mono-data text-slate-100">
                           {analysisResult.extracted.order_id || 'None'}
@@ -1047,6 +1079,315 @@ export const PhishingApp: React.FC<{
                         )}
                       </div>
                     </div>
+
+                    {analysisResult.communication_category === 'FEEDBACK_AND_REVIEWS' && (
+                      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 md:col-span-2">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                            <Mail className="w-4 h-4 text-sky-400" />
+                            Feedback Invitation Verification
+                          </span>
+                          <span
+                            className={`font-mono-data text-xs font-semibold ${
+                              analysisResult.checks.feedback_verification?.invitation_valid &&
+                              analysisResult.checks.feedback_verification?.approved_link_matches &&
+                                analysisResult.checks.feedback_verification?.claimed_category_matches &&
+                                (!analysisResult.checks.feedback_verification?.order_delivery_required ||
+                                  analysisResult.checks.feedback_verification?.order_delivered) &&
+                              analysisResult.checks.feedback_verification?.ownership_verified
+                                ? 'text-emerald-400'
+                                : 'text-amber-400'
+                            }`}
+                          >
+                            {analysisResult.checks.feedback_verification?.api_available
+                              ? analysisResult.checks.feedback_verification?.invitation_valid &&
+                                analysisResult.checks.feedback_verification?.approved_link_matches &&
+                                analysisResult.checks.feedback_verification?.claimed_category_matches &&
+                                (!analysisResult.checks.feedback_verification?.order_delivery_required ||
+                                  analysisResult.checks.feedback_verification?.order_delivered) &&
+                                analysisResult.checks.feedback_verification?.ownership_verified
+                                ? 'VERIFIED'
+                                : 'NOT VERIFIED'
+                              : 'API UNAVAILABLE'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {analysisResult.checks.feedback_verification?.explanation ||
+                            'Feedback invitation verification was not available.'}
+                        </p>
+                        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                          <span>
+                            Order reference:{' '}
+                            {analysisResult.checks.feedback_verification?.order_reference_required
+                              ? analysisResult.checks.feedback_verification?.order_found
+                                ? 'VERIFIED'
+                                : 'NOT FOUND'
+                              : 'NOT REQUIRED'}
+                          </span>
+                          <span>Customer ownership: {analysisResult.checks.feedback_verification?.ownership_verified ? 'PASS' : 'FAIL'}</span>
+                          <span>
+                            Order delivery:{' '}
+                            {analysisResult.checks.feedback_verification?.order_delivery_required
+                              ? analysisResult.checks.feedback_verification?.order_delivered
+                                ? 'PASS'
+                                : 'FAIL'
+                              : 'NOT REQUIRED'}
+                          </span>
+                          <span>Invitation category: {analysisResult.checks.feedback_verification?.invitation_category || 'NOT AVAILABLE'}</span>
+                          <span>Category matches: {analysisResult.checks.feedback_verification?.claimed_category_matches ? 'PASS' : 'FAIL'}</span>
+                          <span>Invitation exists: {analysisResult.checks.feedback_verification?.invitation_found ? 'YES' : 'NO'}</span>
+                          <span>Invitation status: {analysisResult.checks.feedback_verification?.invitation_status || 'NOT AVAILABLE'}</span>
+                          <span>Invitation valid / unexpired: {analysisResult.checks.feedback_verification?.invitation_valid ? 'PASS' : 'FAIL'}</span>
+                          <span>
+                            Order reference matches:{' '}
+                            {analysisResult.checks.feedback_verification?.order_reference_required
+                              ? analysisResult.checks.feedback_verification?.claimed_order_matches
+                                ? 'PASS'
+                                : 'FAIL'
+                              : 'NOT REQUIRED'}
+                          </span>
+                          <span>Approved link matches: {analysisResult.checks.feedback_verification?.approved_link_matches ? 'PASS' : 'FAIL'}</span>
+                          {analysisResult.checks.feedback_verification?.expires_at && (
+                            <span>Expires: {new Date(analysisResult.checks.feedback_verification.expires_at).toLocaleString()}</span>
+                          )}
+                          {analysisResult.checks.feedback_verification?.approved_feedback_url && (
+                            <span className="sm:col-span-2 break-all">
+                              Approved destination: {analysisResult.checks.feedback_verification.approved_feedback_url}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {analysisResult.communication_category === 'PAYMENTS_AND_INVOICES' && (
+                      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 md:col-span-2">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                            <CreditCard className="w-4 h-4 text-sky-400" />
+                            Payments and Invoices Verification
+                          </span>
+                          <span
+                            className={`font-mono-data text-xs font-semibold ${
+                              analysisResult.checks.payment_invoice_verification?.api_available &&
+                              analysisResult.checks.payment_invoice_verification.transaction_found &&
+                              analysisResult.checks.payment_invoice_verification.invoice_found &&
+                              analysisResult.checks.payment_invoice_verification.records_match &&
+                              analysisResult.checks.payment_invoice_verification.order_found &&
+                              analysisResult.checks.payment_invoice_verification.customer_ownership_verified &&
+                              analysisResult.checks.payment_invoice_verification.amount_matches &&
+                              analysisResult.checks.payment_invoice_verification.currency_matches &&
+                              analysisResult.checks.payment_invoice_verification.transaction_paid &&
+                              analysisResult.checks.payment_invoice_verification.claimed_payment_status_matches &&
+                              analysisResult.checks.payment_invoice_verification.invoice_status_valid &&
+                              analysisResult.checks.payment_invoice_verification.invoice_date_matches
+                                ? 'text-emerald-400'
+                                : 'text-amber-400'
+                            }`}
+                          >
+                            {!analysisResult.checks.payment_invoice_verification?.api_available
+                              ? 'API UNAVAILABLE'
+                              : analysisResult.checks.payment_invoice_verification.transaction_found &&
+                                analysisResult.checks.payment_invoice_verification.invoice_found &&
+                                analysisResult.checks.payment_invoice_verification.records_match &&
+                                analysisResult.checks.payment_invoice_verification.order_found &&
+                                analysisResult.checks.payment_invoice_verification.customer_ownership_verified &&
+                                analysisResult.checks.payment_invoice_verification.amount_matches &&
+                                analysisResult.checks.payment_invoice_verification.currency_matches &&
+                                analysisResult.checks.payment_invoice_verification.transaction_paid &&
+                                analysisResult.checks.payment_invoice_verification.claimed_payment_status_matches &&
+                                analysisResult.checks.payment_invoice_verification.invoice_status_valid &&
+                                analysisResult.checks.payment_invoice_verification.invoice_date_matches
+                              ? 'VERIFIED'
+                              : 'NOT VERIFIED'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {analysisResult.checks.payment_invoice_verification?.explanation ||
+                            'Payment and invoice verification was not available.'}
+                        </p>
+                        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                          <span>
+                            Transaction reference ({analysisResult.extracted.transaction_reference || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.payment_invoice_verification?.transaction_found &&
+                            analysisResult.checks.payment_invoice_verification.transaction_reference_matches
+                              ? 'VERIFIED'
+                              : 'FAILED'}
+                          </span>
+                          <span>
+                            Invoice number ({analysisResult.extracted.invoice_number || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.payment_invoice_verification?.invoice_found &&
+                            analysisResult.checks.payment_invoice_verification.invoice_number_matches
+                              ? 'VERIFIED'
+                              : 'FAILED'}
+                          </span>
+                          <span>
+                            Order verification ({analysisResult.extracted.order_id || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.payment_invoice_verification?.order_found ? 'PASS' : 'FAIL'}
+                          </span>
+                          <span>
+                            Customer ownership:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.customer_ownership_verified
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Amount comparison:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.amount_matches
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Currency comparison:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.currency_matches
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Database amount:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.actual_amount !== null &&
+                            analysisResult.checks.payment_invoice_verification?.actual_amount !== undefined
+                              ? `${analysisResult.checks.payment_invoice_verification.actual_currency || 'USD'} ${analysisResult.checks.payment_invoice_verification.actual_amount.toFixed(2)}`
+                              : 'NOT AVAILABLE'}
+                          </span>
+                          <span>
+                            Payment status:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.transaction_status || 'NOT AVAILABLE'}
+                            {' / '}
+                            {analysisResult.extracted.claimed_payment_status || 'NOT CLAIMED'}
+                            {' — '}
+                            {analysisResult.checks.payment_invoice_verification?.claimed_payment_status_matches
+                              ? 'MATCH'
+                              : 'MISMATCH'}
+                          </span>
+                          <span>
+                            Invoice status:{' '}
+                            {analysisResult.checks.payment_invoice_verification?.invoice_status || 'NOT AVAILABLE'}
+                            {' — '}
+                            {analysisResult.checks.payment_invoice_verification?.invoice_status_valid
+                              ? 'VALID'
+                              : 'INVALID'}
+                          </span>
+                          <span>
+                            Invoice date: claimed {analysisResult.extracted.invoice_date || 'NOT CLAIMED'}
+                            {' / stored '}
+                            {analysisResult.checks.payment_invoice_verification?.invoice_date || 'NOT AVAILABLE'}
+                            {' — '}
+                            {analysisResult.extracted.invoice_date
+                              ? analysisResult.checks.payment_invoice_verification?.invoice_date_matches
+                                ? 'MATCH'
+                                : 'MISMATCH'
+                              : 'NOT CLAIMED'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {analysisResult.communication_category === 'RETURNS_AND_REFUNDS' && (
+                      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 md:col-span-2">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                            <PackageCheck className="w-4 h-4 text-sky-400" />
+                            Returns and Refunds Verification
+                          </span>
+                          <span
+                            className={`font-mono-data text-xs font-semibold ${
+                              analysisResult.checks.returns_refunds_verification?.api_available &&
+                              analysisResult.checks.returns_refunds_verification.verified
+                                ? 'text-emerald-400'
+                                : analysisResult.checks.returns_refunds_verification?.api_available
+                                  ? 'text-amber-400'
+                                  : 'text-red-400'
+                            }`}
+                          >
+                            {!analysisResult.checks.returns_refunds_verification?.api_available
+                              ? 'API UNAVAILABLE'
+                              : analysisResult.checks.returns_refunds_verification.verified
+                                ? 'VERIFIED'
+                                : 'NOT VERIFIED'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {analysisResult.checks.returns_refunds_verification?.explanation ||
+                            'Returns and refunds verification was not available.'}
+                        </p>
+                        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                          <span>
+                            Return request ({analysisResult.extracted.return_request_id || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.return_request_found &&
+                            analysisResult.checks.returns_refunds_verification.return_request_id_matches
+                              ? 'VERIFIED'
+                              : 'FAILED'}
+                          </span>
+                          <span>
+                            Order ownership ({analysisResult.extracted.order_id || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.order_ownership_verified
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Customer ownership:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.customer_ownership_verified
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Return status: claimed {analysisResult.extracted.claimed_return_status || 'NOT CLAIMED'}
+                            {' / stored '}
+                            {analysisResult.checks.returns_refunds_verification?.return_status || 'NOT AVAILABLE'}
+                            {' — '}
+                            {analysisResult.checks.returns_refunds_verification?.return_status_matches
+                              ? 'MATCH'
+                              : 'MISMATCH'}
+                          </span>
+                          <span>
+                            Refund reference ({analysisResult.extracted.refund_reference || 'NOT CLAIMED'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refund_reference_verified
+                                ? 'VERIFIED'
+                                : 'FAILED'
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Refund amount and currency:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refund_amount_matches &&
+                                analysisResult.checks.returns_refunds_verification.refund_currency_matches
+                                ? 'MATCH'
+                                : 'MISMATCH'
+                              : 'NOT CLAIMED'}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? ` · claimed ${analysisResult.extracted.claimed_refund_currency || 'NO CURRENCY'} ${analysisResult.extracted.claimed_refund_amount?.toFixed(2) ?? 'NO AMOUNT'}`
+                              : ''}
+                            {analysisResult.checks.returns_refunds_verification?.actual_refund_amount !== null &&
+                            analysisResult.checks.returns_refunds_verification?.actual_refund_amount !== undefined
+                              ? ` · ${analysisResult.checks.returns_refunds_verification.actual_refund_currency || 'USD'} ${analysisResult.checks.returns_refunds_verification.actual_refund_amount.toFixed(2)}`
+                              : ''}
+                          </span>
+                          <span>
+                            Refund status:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? `${analysisResult.extracted.claimed_refund_status || 'NOT CLAIMED'} / ${analysisResult.checks.returns_refunds_verification.refund_status || 'NOT AVAILABLE'} — ${analysisResult.checks.returns_refunds_verification.refund_status_matches ? 'MATCH' : 'MISMATCH'}`
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Original transaction reference ({analysisResult.extracted.transaction_reference || 'NOT CLAIMED'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.original_transaction_reference_verified
+                                ? 'VERIFIED'
+                                : 'FAILED'
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Refundable balance:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refundable_balance_valid
+                                ? 'VALID'
+                                : 'INVALID'
+                              : 'NOT CLAIMED'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Check 4: URL Analysis */}
                     <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">

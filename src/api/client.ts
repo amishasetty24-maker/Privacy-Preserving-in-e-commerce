@@ -1,4 +1,4 @@
-const ECOM_TOKEN_KEY = 'kanso_goods_jwt';
+export const ECOM_TOKEN_KEY = 'kanso_goods_jwt';
 const PHISH_TOKEN_KEY = 'aegismail_jwt';
 
 export function getEcommerceToken(): string | null {

@@ -1,10 +1,37 @@
 import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   AUTHORIZED_KANSO_SENDER,
   isAuthorizedKansoSender,
 } from '../../shared/officialSender.ts';
 
-dotenv.config();
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const projectEnvPath = path.join(projectRoot, '.env');
+const inheritedAppBaseUrl = process.env.APP_BASE_URL;
+const inheritedAppUrl = process.env.APP_URL;
+const dotenvResult = dotenv.config({ path: projectEnvPath });
+const projectAppBaseUrl = dotenvResult.parsed?.APP_BASE_URL;
+const nodeEnv = process.env.NODE_ENV || dotenvResult.parsed?.NODE_ENV || 'development';
+
+// In local development, make this project's explicit APP_BASE_URL authoritative.
+// Keep dotenv's normal no-override behavior for every other setting and in production.
+if (nodeEnv !== 'production' && cleanEnvValue(projectAppBaseUrl)) {
+  process.env.APP_BASE_URL = cleanEnvValue(projectAppBaseUrl);
+}
+
+const appBaseUrlSource =
+  nodeEnv !== 'production' && cleanEnvValue(projectAppBaseUrl)
+    ? 'project .env'
+    : cleanEnvValue(inheritedAppBaseUrl)
+      ? 'process environment APP_BASE_URL'
+      : cleanEnvValue(inheritedAppUrl)
+        ? 'process environment APP_URL'
+        : cleanEnvValue(projectAppBaseUrl)
+          ? 'project .env APP_BASE_URL'
+          : cleanEnvValue(dotenvResult.parsed?.APP_URL)
+            ? 'project .env APP_URL'
+            : 'development fallback';
 
 function cleanEnvValue(value: string | undefined): string {
   let trimmed = (value || '').trim();
@@ -30,7 +57,60 @@ function normalizeSmtpPassword(rawPass: string | undefined, smtpHost: string): s
 }
 
 const port = Number(process.env.PORT || 3000);
-const appUrl = (process.env.APP_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized === '::1' ||
+    normalized === '0.0.0.0' ||
+    /^127(?:\.\d{1,3}){3}$/.test(normalized)
+  );
+}
+
+export function resolveAppBaseUrl(
+  configuredBaseUrl: string | undefined,
+  legacyAppUrl: string | undefined,
+  environment: string,
+  developmentPort: number
+): string {
+  const configured = cleanEnvValue(configuredBaseUrl) || cleanEnvValue(legacyAppUrl);
+  if (!configured && environment === 'production') {
+    throw new Error('APP_BASE_URL must be configured with the public application URL in production.');
+  }
+
+  const rawUrl = configured || `http://localhost:${developmentPort}`;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new Error('APP_BASE_URL must be an absolute HTTP or HTTPS URL.');
+  }
+
+  if (
+    !['http:', 'https:'].includes(parsedUrl.protocol) ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    parsedUrl.search ||
+    parsedUrl.hash
+  ) {
+    throw new Error('APP_BASE_URL must be an absolute HTTP or HTTPS URL without credentials or query parameters.');
+  }
+  if (environment === 'production' && isLoopbackHostname(parsedUrl.hostname)) {
+    throw new Error('APP_BASE_URL must use the public application domain in production, not a localhost address.');
+  }
+
+  return parsedUrl.toString().replace(/\/+$/, '');
+}
+
+const appBaseUrl = resolveAppBaseUrl(
+  process.env.APP_BASE_URL,
+  process.env.APP_URL,
+  nodeEnv,
+  port
+);
+const appUrl = appBaseUrl;
 
 const smtpHost = cleanEnvValue(process.env.SMTP_HOST);
 const smtpPort = Number(cleanEnvValue(process.env.SMTP_PORT) || 587);
@@ -56,7 +136,9 @@ const smtpFrom = configuredSmtpFromAuthorized
 export const env = {
   port,
   appUrl,
-  nodeEnv: process.env.NODE_ENV || 'development',
+  appBaseUrl,
+  appBaseUrlSource,
+  nodeEnv,
   demoTrackingIntervalMs:
     Number.isInteger(demoTrackingIntervalSeconds) && demoTrackingIntervalSeconds > 0
       ? demoTrackingIntervalSeconds * 1000

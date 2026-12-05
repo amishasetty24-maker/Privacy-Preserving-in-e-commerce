@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import { ShoppingBag, ShieldCheck } from 'lucide-react';
 import { EcommerceApp } from './apps/ecommerce/EcommerceApp.tsx';
 import { PhishingApp } from './apps/phishing/PhishingApp.tsx';
+import { readFeedbackInvitationId } from './apps/ecommerce/feedbackRoute.ts';
 
 type ActiveApplication = 'ecommerce' | 'phishing';
 const SecurityAdminApp = lazy(() =>
@@ -35,6 +36,9 @@ function ApplicationSwitcher() {
   const [trackOrderId, setTrackOrderId] = useState<string | undefined>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('track') || undefined;
+  });
+  const [feedbackInvitationId] = useState<string | undefined>(() => {
+    return readFeedbackInvitationId(window.location.search);
   });
   const [forwardedEmailText, setForwardedEmailText] = useState<string | undefined>(undefined);
 
@@ -82,6 +86,7 @@ function ApplicationSwitcher() {
       {activeApp === 'ecommerce' ? (
         <EcommerceApp
           initialTrackOrderId={trackOrderId}
+          initialFeedbackInvitationId={feedbackInvitationId}
           onSendEmailToPhishingChecker={(rawEmail) => {
             setForwardedEmailText(rawEmail);
             setTrackOrderId(undefined);

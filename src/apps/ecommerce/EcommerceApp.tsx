@@ -18,47 +18,48 @@ import {
   XCircle,
   Clock,
   Cloud,
+  Star,
 } from 'lucide-react';
-import { ecommerceApi, getEcommerceToken, setEcommerceToken } from '../../api/client.ts';
+import {
+  ecommerceApi,
+  ECOM_TOKEN_KEY,
+  getEcommerceToken,
+  setEcommerceToken,
+} from '../../api/client.ts';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton.tsx';
 import { useFirebase } from '../../contexts/FirebaseContext.tsx';
 import type {
   EcommerceUser,
   EmailNotificationLog,
+  FeedbackInvitation,
   Order,
-  OrderStatus,
   Product,
+  ReturnRequestRecord,
 } from '../../types/index.ts';
+import { getFeedbackCategory } from '../../../shared/feedbackCategories.ts';
 import { EcommerceAdminPortal } from './EcommerceAdminPortal.tsx';
-
-type EcommercePage =
-  | 'home'
-  | 'shop'
-  | 'product'
-  | 'cart'
-  | 'checkout'
-  | 'payment'
-  | 'orders'
-  | 'track'
-  | 'notifications'
-  | 'profile'
-  | 'login'
-  | 'register'
-  | 'admin';
+import { buildTrackingTimeline, getEffectiveTrackingStatus } from './orderTracking.ts';
+import { ReturnsPage } from './ReturnsPage.tsx';
+import {
+  getCustomerLandingPage,
+  getInitialEcommercePage,
+  shouldRedirectFeedbackToLogin,
+  type EcommercePage,
+} from './feedbackRoute.ts';
 
 interface CartEntry {
   product: Product;
   quantity: number;
 }
 
-const ORDER_FLOW_STEPS: OrderStatus[] = [
-  'ORDER_PLACED',
-  'PAYMENT_CONFIRMED',
-  'PROCESSING',
-  'SHIPPED',
-  'OUT_FOR_DELIVERY',
-  'DELIVERED',
-];
+const RETURN_STATUS_LABELS: Record<ReturnRequestRecord['status'], string> = {
+  REQUESTED: 'Return requested',
+  APPROVED: 'Return approved',
+  REJECTED: 'Return rejected',
+  RETURN_RECEIVED: 'Return received by store',
+  REFUND_PENDING: 'Refund initiated',
+  REFUNDED: 'Refund completed',
+};
 
 const ProductImage: React.FC<{ src: string; alt: string; className?: string }> = ({
   src,
@@ -89,8 +90,9 @@ const ProductImage: React.FC<{ src: string; alt: string; className?: string }> =
 
 export const EcommerceApp: React.FC<{
   initialTrackOrderId?: string;
+  initialFeedbackInvitationId?: string;
   onSendEmailToPhishingChecker: (rawEmail: string) => void;
-}> = ({ initialTrackOrderId, onSendEmailToPhishingChecker }) => {
+}> = ({ initialTrackOrderId, initialFeedbackInvitationId, onSendEmailToPhishingChecker }) => {
   const {
     firebaseUser,
     authReady,
@@ -103,13 +105,13 @@ export const EcommerceApp: React.FC<{
     syncOrderCreated,
     syncOrderPaid,
   } = useFirebase();
-  const [page, setPage] = useState<EcommercePage>(() => {
-  if (initialTrackOrderId) return 'track';
-
-  if (window.location.hash === '#admin') return 'admin';
-
-  return 'home';
-});
+  const [page, setPage] = useState<EcommercePage>(() =>
+    getInitialEcommercePage(
+      initialFeedbackInvitationId,
+      initialTrackOrderId,
+      window.location.hash
+    )
+  );
   const [user, setUser] = useState<EcommerceUser | null>(null);
   const [authInitializing, setAuthInitializing] = useState<boolean>(() => Boolean(getEcommerceToken()));
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
@@ -126,6 +128,15 @@ export const EcommerceApp: React.FC<{
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [trackInput, setTrackInput] = useState(initialTrackOrderId || '');
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [trackedReturnRequests, setTrackedReturnRequests] = useState<ReturnRequestRecord[]>([]);
+  const [trackedReturnOrderId, setTrackedReturnOrderId] = useState<string | null>(null);
+  const [trackedReturnError, setTrackedReturnError] = useState('');
+  const [feedbackInvitation, setFeedbackInvitation] = useState<FeedbackInvitation | null>(null);
+  const [feedbackInvitationError, setFeedbackInvitationError] = useState('');
+  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
 
   const [flashMessage, setFlashMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -184,6 +195,7 @@ export const EcommerceApp: React.FC<{
             setPage('admin');
           } else {
             loadCustomerWorkspace();
+            if (initialFeedbackInvitationId) setPage('feedback');
           }
         })
         .catch(() => {
@@ -196,6 +208,110 @@ export const EcommerceApp: React.FC<{
       setAuthInitializing(false);
     }
   }, []);
+
+  useEffect(() => {
+    const clearSession = () => {
+      setUser(null);
+      setOrders([]);
+      setNotifications([]);
+      setTrackedOrder(null);
+      setActiveOrder(null);
+      setFeedbackInvitation(null);
+      setFeedbackInvitationError('');
+      setPage((current) =>
+        ['admin', 'checkout', 'feedback', 'notifications', 'orders', 'payment', 'profile', 'returns'].includes(
+          current
+        )
+          ? 'login'
+          : current
+      );
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== ECOM_TOKEN_KEY) return;
+      if (!event.newValue) {
+        clearSession();
+        return;
+      }
+
+      const token = event.newValue;
+      void ecommerceApi
+        .get<{ user: EcommerceUser }>('/auth/me', true)
+        .then(({ user: nextUser }) => {
+          if (getEcommerceToken() !== token) return;
+          setUser(nextUser);
+          setProfileName(nextUser.name);
+          setProfileAddress(nextUser.address || '');
+          setProfilePhone(nextUser.phone || '');
+          setCheckoutAddress(nextUser.address || '');
+          if (nextUser.role === 'admin') {
+            setPage('admin');
+          } else {
+            void loadCustomerWorkspace();
+            setPage((current) => (current === 'admin' ? getCustomerLandingPage(undefined, cart.length > 0) : current));
+          }
+        })
+        .catch(() => {
+          if (getEcommerceToken() === token) {
+            setEcommerceToken(null);
+            clearSession();
+            setErrorMessage('Your Kanso Goods session is no longer valid. Please sign in again.');
+          }
+        });
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [cart.length]);
+
+  useEffect(() => {
+    if (
+      page === 'feedback' &&
+      shouldRedirectFeedbackToLogin(
+        initialFeedbackInvitationId,
+        authInitializing,
+        user?.role
+      )
+    ) {
+      setPage('login');
+    }
+  }, [page, initialFeedbackInvitationId, authInitializing, user]);
+
+  useEffect(() => {
+    if (page !== 'feedback' || !initialFeedbackInvitationId) {
+      return;
+    }
+
+    let active = true;
+    setFeedbackLoading(true);
+    setFeedbackInvitation(null);
+    setFeedbackInvitationError('');
+    ecommerceApi
+      .get<{ invitation: FeedbackInvitation }>(
+        `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}`,
+        false
+      )
+      .then((res) => {
+        if (active) {
+          setFeedbackInvitation(res.invitation);
+          setFeedbackRating(res.invitation.review_rating || 5);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setFeedbackInvitationError(
+            error instanceof Error ? error.message : 'Unable to load feedback invitation.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setFeedbackLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [page, initialFeedbackInvitationId, user]);
 
   useEffect(() => {
     if (initialTrackOrderId) {
@@ -232,13 +348,69 @@ export const EcommerceApp: React.FC<{
   }, [page, user, trackedOrder?.id]);
 
   useEffect(() => {
+    if (page !== 'track' || !user || !trackedOrder) return;
+    let active = true;
+    const orderId = trackedOrder.id;
+    setTrackedReturnOrderId(orderId);
+    setTrackedReturnRequests([]);
+    setTrackedReturnError('');
+    void ecommerceApi
+      .get<{ return_requests: ReturnRequestRecord[] }>(
+        `/orders/${encodeURIComponent(orderId)}/returns`,
+        true
+      )
+      .then(({ return_requests }) => {
+        if (active) setTrackedReturnRequests(return_requests);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setTrackedReturnError(
+            error instanceof Error
+              ? `Return & refund status could not be loaded: ${error.message}`
+              : 'Return & refund status could not be loaded.'
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, user?.id, trackedOrder?.id]);
+
+  useEffect(() => {
+    if (
+      page !== 'track' ||
+      !user ||
+      !initialTrackOrderId ||
+      trackInput !== initialTrackOrderId ||
+      trackedOrder?.id === initialTrackOrderId
+    ) {
+      return;
+    }
+    let active = true;
+    void ecommerceApi
+      .get<{ order: Order }>(`/orders/${encodeURIComponent(initialTrackOrderId)}`, true)
+      .then(({ order }) => {
+        if (active) setTrackedOrder(order);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setTrackedOrder(null);
+          setErrorMessage(error instanceof Error ? error.message : 'Unable to locate order.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, user?.id, initialTrackOrderId, trackInput, trackedOrder?.id]);
+
+  useEffect(() => {
     if (authInitializing) return;
 
     if (user && (page === 'login' || page === 'register')) {
       if (user.role === 'admin') {
         setPage('admin');
       } else {
-        setPage(cart.length > 0 ? 'cart' : 'shop');
+        setPage(getCustomerLandingPage(initialFeedbackInvitationId, cart.length > 0));
       }
       return;
     }
@@ -348,7 +520,7 @@ export const EcommerceApp: React.FC<{
       setProfilePhone(regPhone);
       setCheckoutAddress(regAddress);
       await loadCustomerWorkspace();
-      setPage('shop');
+      setPage(getCustomerLandingPage(initialFeedbackInvitationId, false));
       setFlashMessage('Account registered successfully.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Registration failed.');
@@ -382,7 +554,7 @@ export const EcommerceApp: React.FC<{
         setCheckoutAddress(res.user.address || '');
         await loadCustomerWorkspace();
         void syncAppUserProfile('ecommerce_users', outcome.user).catch(() => {});
-        setPage(cart.length > 0 ? 'cart' : 'shop');
+        setPage(getCustomerLandingPage(initialFeedbackInvitationId, cart.length > 0));
         setFlashMessage(`Signed in to Kanso Goods as ${res.user.name}.`);
       } catch (backendErr) {
         await signOutFirebase().catch(() => {});
@@ -409,6 +581,30 @@ export const EcommerceApp: React.FC<{
     }
     setFlashMessage('Signed out of Kanso Goods.');
     setPage('home');
+  };
+
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!initialFeedbackInvitationId) return;
+
+    setErrorMessage('');
+    setFlashMessage('');
+    setFeedbackSubmitting(true);
+    try {
+      await ecommerceApi.post(
+        `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}/reviews`,
+        { rating: feedbackRating, feedback: feedbackText },
+        false
+      );
+      setFeedbackInvitation((current) =>
+        current ? { ...current, status: 'COMPLETED', review_submitted: true, review_rating: feedbackRating } : current
+      );
+      setFlashMessage('Thank you. Your feedback has been recorded.');
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to submit feedback.');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -498,6 +694,7 @@ export const EcommerceApp: React.FC<{
       }
       setTrackedOrder({ ...res.order, items: activeOrder?.items || [] });
       setTrackInput(orderId);
+      rememberTrackedOrder(orderId);
       setPage('track');
       if (res.email_notification?.delivered) {
         setFlashMessage(
@@ -518,6 +715,13 @@ export const EcommerceApp: React.FC<{
     }
   };
 
+  const rememberTrackedOrder = (orderId: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('app', 'ecommerce');
+    url.searchParams.set('track', orderId);
+    window.history.replaceState({}, '', url.toString());
+  };
+
   const handleLookupOrder = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMessage('');
@@ -528,6 +732,7 @@ export const EcommerceApp: React.FC<{
         true
       );
       setTrackedOrder(res.order);
+      rememberTrackedOrder(res.order.id);
     } catch (err) {
       setTrackedOrder(null);
       setErrorMessage(err instanceof Error ? err.message : 'Unable to locate order.');
@@ -576,6 +781,13 @@ export const EcommerceApp: React.FC<{
     URL.revokeObjectURL(url);
   };
 
+  const trackingTimeline = trackedOrder
+    ? buildTrackingTimeline(
+        trackedOrder,
+        trackedReturnOrderId === trackedOrder.id ? trackedReturnRequests : []
+      )
+    : [];
+
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-zinc-900 font-body-store">
       {/* 3-Zone Top Bar Contract */}
@@ -608,6 +820,15 @@ export const EcommerceApp: React.FC<{
               }`}
             >
               My Orders
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage(user?.role === 'customer' ? 'returns' : 'login')}
+              className={`hover:text-zinc-900 transition-colors whitespace-nowrap shrink-0 ${
+                page === 'returns' ? 'text-zinc-900 underline underline-offset-4' : ''
+              }`}
+            >
+              Returns
             </button>
             <button
               type="button"
@@ -692,6 +913,13 @@ export const EcommerceApp: React.FC<{
           className="whitespace-nowrap shrink-0"
         >
           My Orders
+        </button>
+        <button
+          type="button"
+          onClick={() => setPage(user?.role === 'customer' ? 'returns' : 'login')}
+          className="whitespace-nowrap shrink-0"
+        >
+          Returns
         </button>
         <button type="button" onClick={() => setPage('track')} className="whitespace-nowrap shrink-0">
           Track
@@ -1346,6 +1574,131 @@ export const EcommerceApp: React.FC<{
         </main>
       )}
 
+      {/* PAGE: FEEDBACK INVITATION */}
+      {page === 'feedback' && (
+        <main className="max-w-3xl mx-auto px-6 py-10">
+          <div className="bg-white border border-stone-200 rounded-xl p-7">
+            <div className="flex items-center gap-3 mb-2">
+              <Star className="w-5 h-5 text-amber-700" />
+              <h1 className="font-display-store text-2xl font-semibold text-zinc-900">
+                Feedback and Reviews
+              </h1>
+            </div>
+            <p className="text-sm text-zinc-600 mb-6">
+              Share your feedback with Kanso Goods using this private invitation.
+            </p>
+
+            {feedbackLoading ? (
+              <p className="text-sm text-zinc-600">Loading your invitation…</p>
+            ) : feedbackInvitation ? (
+              <>
+                <div className="mb-6 p-4 rounded-lg bg-stone-50 border border-stone-200 text-sm">
+                  {feedbackInvitation.order_id && (
+                    <>
+                      <p className="font-mono-data font-semibold text-zinc-900">
+                        Order {feedbackInvitation.order_id}
+                      </p>
+                      <p className="text-xs text-zinc-600 mt-1">
+                        {feedbackInvitation.items
+                          .map((item) => `${item.product_name} × ${item.quantity}`)
+                          .join(', ')}
+                      </p>
+                    </>
+                  )}
+                  <p className="font-medium text-zinc-900">
+                    {getFeedbackCategory(feedbackInvitation.category)?.label || feedbackInvitation.category}
+                  </p>
+                  <ul className="mt-2 list-disc pl-5 text-xs text-zinc-600 space-y-1">
+                    {getFeedbackCategory(feedbackInvitation.category)?.questions.map((question) => (
+                      <li key={question}>{question}</li>
+                    ))}
+                  </ul>
+                  {feedbackInvitation.custom_question && (
+                    <p className="mt-3 font-medium text-zinc-800">
+                      {feedbackInvitation.custom_question}
+                    </p>
+                  )}
+                  {feedbackInvitation.custom_message && (
+                    <p className="mt-2 text-xs text-zinc-600">{feedbackInvitation.custom_message}</p>
+                  )}
+                  <p className="text-xs text-zinc-500 mt-2">
+                    Invitation expires {new Date(feedbackInvitation.expires_at).toLocaleString()}.
+                  </p>
+                </div>
+
+                {feedbackInvitation.review_submitted ? (
+                  <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
+                    Feedback already submitted. Thank you.
+                    {feedbackInvitation.review_rating && (
+                      <span className="ml-2">Your rating: {feedbackInvitation.review_rating}/5</span>
+                    )}
+                    {feedbackInvitation.review_feedback && (
+                      <p className="mt-2">{feedbackInvitation.review_feedback}</p>
+                    )}
+                  </div>
+                ) : feedbackInvitation.status !== 'SENT' ||
+                  !Number.isFinite(new Date(feedbackInvitation.expires_at).getTime()) ||
+                  new Date(feedbackInvitation.expires_at).getTime() <= Date.now() ? (
+                  <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+                    This feedback invitation is not active. It may have expired or been revoked.
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmitFeedback} className="space-y-5">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 mb-2">
+                        Your rating
+                      </label>
+                      <select
+                        value={feedbackRating}
+                        onChange={(event) => setFeedbackRating(Number(event.target.value))}
+                        className="w-full sm:w-48 px-3.5 py-2.5 text-sm bg-white border border-stone-300 rounded-lg"
+                      >
+                        {[5, 4, 3, 2, 1].map((rating) => (
+                          <option key={rating} value={rating}>
+                            {rating} / 5
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 mb-2">
+                        Comments (optional)
+                      </label>
+                      <textarea
+                        value={feedbackText}
+                        onChange={(event) => setFeedbackText(event.target.value)}
+                        maxLength={2000}
+                        rows={5}
+                        placeholder="Tell us about your experience."
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-stone-300 rounded-lg resize-y"
+                      />
+                      <p className="text-[11px] text-zinc-500 mt-1">
+                        {feedbackText.length}/2000 characters
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={feedbackSubmitting}
+                      className="px-5 py-2.5 bg-zinc-900 text-white text-sm font-medium rounded-lg hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {feedbackSubmitting ? 'Submitting…' : 'Submit Feedback'}
+                    </button>
+                  </form>
+                )}
+              </>
+            ) : (
+              <div
+                role="alert"
+                className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900"
+              >
+                {feedbackInvitationError ||
+                  'The invitation could not be loaded. Confirm you are signed in to the customer account that owns it.'}
+              </div>
+            )}
+          </div>
+        </main>
+      )}
+
       {/* PAGE: MY ORDERS */}
       {page === 'orders' && user?.role === 'customer' && (
         <main className="max-w-5xl mx-auto px-6 py-10">
@@ -1460,6 +1813,7 @@ export const EcommerceApp: React.FC<{
                     onClick={() => {
                       setTrackInput(order.id);
                       setTrackedOrder(order);
+                      rememberTrackedOrder(order.id);
                       setPage('track');
                     }}
                     className="px-4 py-2 border border-stone-300 text-xs font-medium text-zinc-800 rounded-lg hover:bg-stone-50"
@@ -1476,6 +1830,10 @@ export const EcommerceApp: React.FC<{
             )}
           </div>
         </main>
+      )}
+
+      {page === 'returns' && user?.role === 'customer' && (
+        <ReturnsPage key={user.id} user={user} onBack={() => setPage('orders')} />
       )}
 
       {/* PAGE: ORDER TRACKING */}
@@ -1533,53 +1891,189 @@ export const EcommerceApp: React.FC<{
                 <div className="text-right">
                   <p className="text-xs text-zinc-500">Current Status</p>
                   <p className="font-mono-data text-sm font-semibold text-amber-800">
-                    {trackedOrder.status}
+                    {getEffectiveTrackingStatus(trackedOrder)}
                   </p>
                 </div>
               </div>
 
-              {trackedOrder.status === 'CANCELLED' ? (
-                <div className="my-6 p-4 rounded-lg bg-red-50 border border-red-200 flex items-center gap-3 text-sm text-red-900">
-                  <XCircle className="w-5 h-5 shrink-0" />
-                  <span>This order has been cancelled.</span>
-                </div>
-              ) : (
-                <div className="my-8 space-y-4">
-                  {ORDER_FLOW_STEPS.map((step, idx) => {
-                    const currentIdx = ORDER_FLOW_STEPS.indexOf(trackedOrder.status);
-                    const reached = idx <= currentIdx;
-                    return (
-                      <div key={step} className="flex items-center gap-4">
-                        <div
-                          className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 border ${
-                            reached
-                              ? 'bg-zinc-900 text-white border-zinc-900'
-                              : 'bg-stone-100 text-zinc-400 border-stone-300'
-                          }`}
-                        >
-                          {step === 'SHIPPED' || step === 'OUT_FOR_DELIVERY' ? (
-                            <Truck className="w-4 h-4" />
-                          ) : step === 'DELIVERED' ? (
-                            <PackageCheck className="w-4 h-4" />
-                          ) : reached ? (
-                            <CheckCircle2 className="w-4 h-4" />
-                          ) : (
-                            <Clock className="w-4 h-4" />
-                          )}
-                        </div>
-                        <div className="flex-1">
+              <div className="my-8 space-y-4">
+                {trackingTimeline.map((step, index) => (
+                  <React.Fragment key={step.key}>
+                    {step.kind === 'return' &&
+                      trackingTimeline[index - 1]?.kind !== 'return' && (
+                        <h3 className="pt-2 text-xs font-semibold tracking-widest text-zinc-500">
+                          RETURN &amp; REFUND
+                        </h3>
+                      )}
+                    <div className="flex items-start gap-4">
+                      <div
+                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border ${
+                          step.rejected
+                            ? 'border-red-300 bg-red-50 text-red-700'
+                            : step.completed
+                              ? 'border-zinc-900 bg-zinc-900 text-white'
+                              : 'border-stone-300 bg-stone-100 text-zinc-400'
+                        }`}
+                      >
+                        {step.rejected ? (
+                          <XCircle className="h-4 w-4" />
+                        ) : step.label === 'SHIPPED' || step.label === 'OUT_FOR_DELIVERY' ? (
+                          <Truck className="h-4 w-4" />
+                        ) : step.label === 'DELIVERED' ? (
+                          <PackageCheck className="h-4 w-4" />
+                        ) : step.completed ? (
+                          <CheckCircle2 className="h-4 w-4" />
+                        ) : (
+                          <Clock className="h-4 w-4" />
+                        )}
+                      </div>
+                      <div className="flex flex-1 flex-wrap items-start justify-between gap-2">
+                        <div>
                           <p
                             className={`font-mono-data text-xs font-semibold ${
-                              reached ? 'text-zinc-900' : 'text-zinc-400'
+                              step.rejected
+                                ? 'text-red-800'
+                                : step.completed
+                                  ? 'text-zinc-900'
+                                  : 'text-zinc-400'
                             }`}
                           >
-                            {step}
+                            {step.label}
                           </p>
+                          {step.requestId && (
+                            <p className="mt-1 text-xs text-zinc-500">
+                              Return request {step.requestId}
+                            </p>
+                          )}
+                          {step.kind === 'cancellation' && step.reason && (
+                            <p className="mt-1 text-sm text-red-800">
+                              Cancellation reason: {step.reason}
+                            </p>
+                          )}
                         </div>
+                        {step.timestamp && (
+                          <time className="text-xs text-zinc-500" dateTime={step.timestamp}>
+                            {new Date(step.timestamp).toLocaleString()}
+                          </time>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  </React.Fragment>
+                ))}
+              </div>
+
+              {trackedReturnError && trackedReturnOrderId === trackedOrder.id && (
+                <p role="alert" className="mb-5 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                  {trackedReturnError}
+                </p>
+              )}
+
+              {trackedReturnOrderId === trackedOrder.id && trackedReturnRequests.length > 0 && (
+                <section
+                  aria-labelledby="return-refund-status-heading"
+                  className="my-6 border-y border-stone-200 py-5"
+                >
+                  <h3
+                    id="return-refund-status-heading"
+                    className="mb-4 text-lg font-semibold text-zinc-900"
+                  >
+                    Return &amp; Refund Status
+                  </h3>
+                  <div className="space-y-4">
+                    {trackedReturnRequests.map((request) => {
+                      const latestStatus = request.history[request.history.length - 1];
+                      return (
+                        <article
+                          key={request.id}
+                          className="rounded-lg border border-stone-200 bg-stone-50 p-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <h4 className="font-mono-data text-sm font-semibold text-zinc-900">
+                                Return request {request.id}
+                              </h4>
+                              <p className="mt-1 text-sm font-medium text-zinc-800">
+                                Latest status: {RETURN_STATUS_LABELS[request.status]}
+                              </p>
+                            </div>
+                            <time
+                              className="text-xs text-zinc-500"
+                              dateTime={latestStatus?.changed_at || request.updated_at}
+                            >
+                              {new Date(latestStatus?.changed_at || request.updated_at).toLocaleString()}
+                            </time>
+                          </div>
+
+                          <div className="mt-3">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                              Returned items
+                            </p>
+                            <ul className="mt-1 space-y-1 text-sm text-zinc-700">
+                              {request.items.map((item) => (
+                                <li key={item.id}>
+                                  {item.product_name} × {item.quantity}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <ol className="mt-4 space-y-2 border-t border-stone-200 pt-3">
+                            {request.history.map((entry, index) => (
+                              <li
+                                key={`${entry.new_status}-${entry.changed_at}-${index}`}
+                                className="text-sm text-zinc-700"
+                              >
+                                <span className="font-medium">
+                                  {RETURN_STATUS_LABELS[entry.new_status]}
+                                </span>
+                                <span className="ml-2 text-xs text-zinc-500">
+                                  {new Date(entry.changed_at).toLocaleString()}
+                                </span>
+                                {entry.new_status === 'REJECTED' && entry.reason && (
+                                  <p className="mt-1 text-sm text-red-800">
+                                    Rejection reason: {entry.reason}
+                                  </p>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+
+                          {(request.refund_reference ||
+                            request.refund_status ||
+                            request.refund_amount !== null) && (
+                            <div className="mt-4 border-t border-stone-200 pt-3 text-sm text-zinc-700">
+                              <p className="font-semibold text-zinc-900">Refund details</p>
+                              {request.refund_reference && (
+                                <p>Refund reference: {request.refund_reference}</p>
+                              )}
+                              {request.refund_amount !== null && request.refund_currency && (
+                                <p>
+                                  Refund amount: {request.refund_currency}{' '}
+                                  {request.refund_amount.toFixed(2)}
+                                </p>
+                              )}
+                              {request.refund_status && (
+                                <p>Refund status: {request.refund_status}</p>
+                              )}
+                              {request.refund_created_at && (
+                                <p>
+                                  Refund initiated:{' '}
+                                  {new Date(request.refund_created_at).toLocaleString()}
+                                </p>
+                              )}
+                              {request.refund_completed_at && (
+                                <p>
+                                  Refund completed:{' '}
+                                  {new Date(request.refund_completed_at).toLocaleString()}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
               )}
 
               <div className="pt-5 border-t border-stone-200 text-sm">

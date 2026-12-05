@@ -8,8 +8,72 @@ export { AUTHORIZED_KANSO_SENDER, isAuthorizedKansoSender };
 
 export type AuthenticationResult = 'PASS' | 'FAIL' | 'NOT_AVAILABLE';
 
+export interface FeedbackClassificationEvidence {
+  apiAvailable: boolean;
+  invitationFound: boolean;
+  orderFound: boolean;
+  ownershipVerified: boolean;
+  actualOrderId: string | null;
+  actualOrderStatus: string | null;
+  orderRequired?: boolean;
+  orderDeliveryRequired?: boolean;
+  orderDelivered: boolean;
+  invitationCategory?: string | null;
+  claimedCategoryMatches?: boolean;
+  invitationStatus: string | null;
+  invitationValid: boolean;
+  claimedOrderMatches: boolean;
+  approvedLinkMatches: boolean;
+}
+
+export interface PaymentInvoiceClassificationEvidence {
+  apiAvailable: boolean;
+  transactionFound: boolean;
+  invoiceFound: boolean;
+  transactionReferenceMatches: boolean;
+  invoiceNumberMatches: boolean;
+  recordsMatch: boolean;
+  orderFound: boolean;
+  customerOwnershipVerified: boolean;
+  amountMatches: boolean;
+  currencyMatches: boolean;
+  transactionStatus: string | null;
+  transactionPaid: boolean;
+  claimedPaymentStatusMatches: boolean;
+  invoiceStatus: string | null;
+  invoiceStatusValid: boolean;
+  invoiceDateMatches: boolean;
+}
+
+export interface ReturnsRefundsClassificationEvidence {
+  apiAvailable: boolean;
+  verified: boolean;
+  returnRequestFound: boolean;
+  returnRequestIdMatches: boolean;
+  orderOwnershipVerified: boolean;
+  customerOwnershipVerified: boolean;
+  recipientEmailMatches: boolean;
+  returnStatus: string | null;
+  returnStatusMatches: boolean;
+  refundRequired: boolean;
+  refundReferenceFound: boolean;
+  refundReferenceVerified: boolean;
+  refundAmountMatches: boolean;
+  refundCurrencyMatches: boolean;
+  refundStatus: string | null;
+  refundStatusMatches: boolean;
+  originalTransactionReferenceVerified: boolean;
+  refundableBalanceValid: boolean;
+}
+
 export interface ClassificationEvidence {
   senderEmail: string;
+  communicationCategory?:
+    | 'ORDER_AND_DELIVERY'
+    | 'FEEDBACK_AND_REVIEWS'
+    | 'PAYMENTS_AND_INVOICES'
+    | 'RETURNS_AND_REFUNDS'
+    | 'UNKNOWN';
   authentication: {
     originalHeadersAvailable: boolean;
     authenticationResultsAvailable: boolean;
@@ -32,6 +96,9 @@ export interface ClassificationEvidence {
     claimedPaymentStatus: string | null;
     paymentStatusMatches: boolean | null;
   };
+  feedback?: FeedbackClassificationEvidence | null;
+  paymentInvoice?: PaymentInvoiceClassificationEvidence | null;
+  returnsRefunds?: ReturnsRefundsClassificationEvidence | null;
   urlRisk: UrlRiskLevel;
   contentRiskIndicators: string[];
   mlPrediction: 'PHISHING' | 'LEGITIMATE' | 'UNAVAILABLE';
@@ -120,30 +187,130 @@ export function classifyEmailEvidence(evidence: ClassificationEvidence): Classif
     }
   }
 
-  if (!evidence.order.orderId) {
-    issues.push('the message has no verifiable order ID');
-  } else if (!evidence.order.apiAvailable) {
-    issues.push('the order verification service is unavailable');
-  } else if (evidence.order.orderFound !== true) {
-    issues.push(`order ${evidence.order.orderId} could not be verified`);
-  } else if (evidence.order.ownershipMismatch || evidence.order.ownershipVerified !== true) {
-    issues.push('order ownership could not be verified for this account');
-  } else {
-    if (!evidence.order.claimedEvent) {
-      issues.push('the message does not contain a verifiable business event');
-    } else if (evidence.order.historicalEventMatch !== true) {
-      issues.push(
-        `claimed event ${evidence.order.claimedEvent} is not supported by the order status history`
-      );
-    }
-    if (evidence.order.claimedAmount !== null && evidence.order.amountMatches !== true) {
-      issues.push('the claimed amount or currency does not match the order');
-    }
-    if (
-      evidence.order.claimedPaymentStatus !== null &&
-      evidence.order.paymentStatusMatches !== true
+  if (evidence.communicationCategory === 'FEEDBACK_AND_REVIEWS') {
+    const feedback = evidence.feedback;
+    if (!feedback || !feedback.apiAvailable) {
+      issues.push('the feedback invitation verification service is unavailable');
+    } else if (!feedback.ownershipVerified) {
+      issues.push('feedback invitation and order ownership could not be verified for this account');
+    } else if ((feedback.orderRequired ?? true) && !feedback.orderFound) {
+      issues.push('the order related to the feedback invitation could not be verified');
+    } else if (
+      (feedback.orderDeliveryRequired ?? feedback.orderRequired ?? true) &&
+      !feedback.orderDelivered
     ) {
-      issues.push('the claimed payment status is not supported by the order history');
+      issues.push('the related order is not verified as delivered');
+    } else if (!feedback.invitationFound) {
+      issues.push('no genuine feedback invitation was found');
+    } else if (feedback.claimedCategoryMatches === false) {
+      issues.push('the claimed feedback category does not match the invitation');
+    } else if (!feedback.invitationValid) {
+      issues.push(`feedback invitation is not valid (${feedback.invitationStatus || 'status unavailable'})`);
+    } else if (!feedback.claimedOrderMatches) {
+      issues.push('the claimed order reference does not match the feedback invitation');
+    } else if (!feedback.approvedLinkMatches) {
+      issues.push('the feedback link does not match the approved invitation destination');
+    }
+  } else if (evidence.communicationCategory === 'PAYMENTS_AND_INVOICES') {
+    const paymentInvoice = evidence.paymentInvoice;
+    if (!paymentInvoice || !paymentInvoice.apiAvailable) {
+      issues.push('the payment and invoice verification service is unavailable');
+    } else {
+      if (!paymentInvoice.transactionFound || !paymentInvoice.transactionReferenceMatches) {
+        issues.push('the claimed payment transaction reference could not be verified');
+      }
+      if (!paymentInvoice.invoiceFound || !paymentInvoice.invoiceNumberMatches) {
+        issues.push('the claimed invoice number could not be verified');
+      }
+      if (!paymentInvoice.recordsMatch) {
+        issues.push('the transaction and invoice do not form a matching record pair');
+      }
+      if (!paymentInvoice.orderFound) {
+        issues.push('the payment and invoice do not match the claimed order');
+      }
+      if (!paymentInvoice.customerOwnershipVerified) {
+        issues.push('customer ownership of the transaction and invoice could not be verified');
+      }
+      if (!paymentInvoice.amountMatches || !paymentInvoice.currencyMatches) {
+        issues.push('the claimed amount or currency does not match the stored order and payment records');
+      }
+      if (!paymentInvoice.transactionPaid || !paymentInvoice.claimedPaymentStatusMatches) {
+        issues.push('the transaction is not verified as paid or the claimed payment status does not match');
+      }
+      if (!paymentInvoice.invoiceStatusValid) {
+        issues.push(`the invoice status is not valid (${paymentInvoice.invoiceStatus || 'unavailable'})`);
+      }
+      if (!paymentInvoice.invoiceDateMatches) {
+        issues.push('the claimed invoice date does not match the stored invoice');
+      }
+    }
+  } else if (evidence.communicationCategory === 'RETURNS_AND_REFUNDS') {
+    const returnsRefunds = evidence.returnsRefunds;
+    if (!returnsRefunds || !returnsRefunds.apiAvailable) {
+      issues.push('the returns and refunds verification service is unavailable');
+    } else {
+      if (!returnsRefunds.returnRequestFound || !returnsRefunds.returnRequestIdMatches) {
+        issues.push('the claimed return request could not be verified');
+      }
+      if (!returnsRefunds.orderOwnershipVerified) {
+        issues.push('the return request does not match the owned order');
+      }
+      if (!returnsRefunds.customerOwnershipVerified) {
+        issues.push('customer ownership of the return request could not be verified');
+      }
+      if (!returnsRefunds.recipientEmailMatches) {
+        issues.push('the email recipient does not match the authenticated customer');
+      }
+      if (!returnsRefunds.returnStatusMatches) {
+        issues.push(`the claimed return status does not match the stored status (${returnsRefunds.returnStatus || 'unavailable'})`);
+      }
+      if (returnsRefunds.refundRequired) {
+        if (!returnsRefunds.refundReferenceFound || !returnsRefunds.refundReferenceVerified) {
+          issues.push('the claimed refund reference could not be verified');
+        }
+        if (!returnsRefunds.refundAmountMatches || !returnsRefunds.refundCurrencyMatches) {
+          issues.push('the claimed refund amount or currency does not match the stored refund');
+        }
+        if (!returnsRefunds.refundStatusMatches) {
+          issues.push(`the claimed refund status does not match the stored status (${returnsRefunds.refundStatus || 'unavailable'})`);
+        }
+        if (!returnsRefunds.originalTransactionReferenceVerified) {
+          issues.push('the original payment transaction reference could not be verified');
+        }
+        if (!returnsRefunds.refundableBalanceValid) {
+          issues.push('the refund exceeds the original transaction or remaining refundable balance');
+        }
+      }
+      if (!returnsRefunds.verified) {
+        issues.push('the returns and refunds verification API did not confirm all required claims');
+      }
+    }
+  } else {
+    if (!evidence.order.orderId) {
+      issues.push('the message has no verifiable order ID');
+    } else if (!evidence.order.apiAvailable) {
+      issues.push('the order verification service is unavailable');
+    } else if (evidence.order.orderFound !== true) {
+      issues.push(`order ${evidence.order.orderId} could not be verified`);
+    } else if (evidence.order.ownershipMismatch || evidence.order.ownershipVerified !== true) {
+      issues.push('order ownership could not be verified for this account');
+    } else {
+      if (!evidence.order.claimedEvent) {
+        issues.push('the message does not contain a verifiable business event');
+      } else if (evidence.order.historicalEventMatch !== true) {
+        issues.push(
+          `claimed event ${evidence.order.claimedEvent} is not supported by the order status history`
+        );
+      }
+      if (evidence.order.claimedAmount !== null && evidence.order.amountMatches !== true) {
+        issues.push('the claimed amount or currency does not match the order');
+      }
+      if (
+        evidence.order.claimedPaymentStatus !== null &&
+        evidence.order.paymentStatusMatches !== true
+      ) {
+        issues.push('the claimed payment status is not supported by the order history');
+      }
     }
   }
 
@@ -157,7 +324,13 @@ export function classifyEmailEvidence(evidence: ClassificationEvidence): Classif
   const finalResult = issues.length === 0 ? 'VERIFIED' : 'SUSPICIOUS';
   const explanation =
     finalResult === 'VERIFIED'
-      ? 'The exact authorized sender has passing header-reported authentication; account ownership and the claimed event, amount, and payment details match the order records, with no critical content or URL risks.'
+      ? evidence.communicationCategory === 'FEEDBACK_AND_REVIEWS'
+        ? 'The exact authorized sender has passing header-reported authentication; the valid feedback invitation and its category and approved link match this customer, and any linked order is verified with no critical content or URL risks.'
+        : evidence.communicationCategory === 'PAYMENTS_AND_INVOICES'
+          ? 'The exact authorized sender has passing header-reported authentication; the paid transaction, valid invoice, matching order, customer ownership, amount, and currency are verified with no critical content or URL risks.'
+          : evidence.communicationCategory === 'RETURNS_AND_REFUNDS'
+            ? 'The exact authorized sender has passing header-reported authentication; the return request, owned order, current return status, and any claimed simulated refund match stored records, with no critical content or URL risks.'
+        : 'The exact authorized sender has passing header-reported authentication; account ownership and the claimed event, amount, and payment details match the order records, with no critical content or URL risks.'
       : `The exact authorized sender address matches, but ${issues.join('; ')}. The message cannot be fully verified.`;
 
   reasons.push(`${finalResult}: ${explanation}`);

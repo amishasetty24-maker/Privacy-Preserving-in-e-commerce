@@ -36,6 +36,14 @@ import {
   type DemoOrderStatus,
 } from '../services/demoOrderTrackingService.ts';
 import { verifyFirebaseIdToken } from '../services/firebaseAuthService.ts';
+import { createOrSendFeedbackInvitation } from '../services/feedbackInvitationService.ts';
+import { evaluateFeedbackInvitation } from '../services/feedbackVerification.ts';
+import {
+  FEEDBACK_CATEGORIES,
+  isFeedbackCategory,
+  type FeedbackCategory,
+} from '../../shared/feedbackCategories.ts';
+import { returnsRefundsRouter, returnsRefundsVerifyRouter } from './returnsRefundsRoutes.ts';
 
 export const ecommerceRouter = express.Router();
 export const interAppVerifyRouter = express.Router();
@@ -793,6 +801,7 @@ ecommerceRouter.post('/orders/:orderId/pay', requireEcommerceAuth, orderRateLimi
         customer_email: string;
         shipping_address: string;
         total_amount: number;
+        payment_method: string;
         status: OrderStatus;
         payment_status: string;
       }
@@ -816,8 +825,65 @@ ecommerceRouter.post('/orders/:orderId/pay', requireEcommerceAuth, orderRateLimi
   }
 
   const now = new Date().toISOString();
+  const invoiceDate = now.slice(0, 10);
+  const currency = 'USD';
+  const transactionReference = `KG-TXN-${crypto.randomUUID().toUpperCase()}`;
+  const invoiceNumber = `KG-INV-${invoiceDate.replace(/-/g, '')}-${crypto.randomUUID()
+    .slice(0, 8)
+    .toUpperCase()}`;
   try {
     ecommerceDb.exec('BEGIN IMMEDIATE;');
+    const currentOrder = ecommerceDb
+      .prepare('SELECT user_id, status, payment_status FROM orders WHERE id = ?')
+      .get(orderId) as
+      | { user_id: number; status: OrderStatus; payment_status: string }
+      | undefined;
+    if (
+      !currentOrder ||
+      currentOrder.user_id !== req.user!.id ||
+      currentOrder.status !== 'ORDER_PLACED' ||
+      currentOrder.payment_status !== 'PENDING'
+    ) {
+      ecommerceDb.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Payment has already been confirmed or the order changed.' });
+      return;
+    }
+
+    ecommerceDb
+      .prepare(
+        `INSERT INTO payment_transactions
+          (transaction_reference, order_id, user_id, customer_email, amount, currency, payment_method, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'PAID', ?)`
+      )
+      .run(
+        transactionReference,
+        orderId,
+        order.user_id,
+        order.customer_email,
+        order.total_amount,
+        currency,
+        order.payment_method,
+        now
+      );
+    ecommerceDb
+      .prepare(
+        `INSERT INTO invoices
+          (invoice_number, order_id, transaction_reference, user_id, customer_email, amount, currency,
+           invoice_date, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ISSUED', ?)`
+      )
+      .run(
+        invoiceNumber,
+        orderId,
+        transactionReference,
+        order.user_id,
+        order.customer_email,
+        order.total_amount,
+        currency,
+        invoiceDate,
+        now
+      );
+
     const paymentUpdate = ecommerceDb
       .prepare(
         `UPDATE orders SET status = 'PAYMENT_CONFIRMED', payment_status = 'PAID', updated_at = ?
@@ -857,10 +923,27 @@ ecommerceRouter.post('/orders/:orderId/pay', requireEcommerceAuth, orderRateLimi
     totalAmount: order.total_amount,
     items,
     shippingAddress: order.shipping_address,
+    transactionReference,
+    invoiceNumber,
+    invoiceDate,
+    currency,
+    paymentStatus: 'PAID',
   });
 
   const updated = ecommerceDb.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
-  res.json({ order: updated, email_notification: emailResult });
+  res.json({
+    order: updated,
+    payment: {
+      transaction_reference: transactionReference,
+      invoice_number: invoiceNumber,
+      invoice_date: invoiceDate,
+      amount: order.total_amount,
+      currency,
+      status: 'PAID',
+      simulated: true,
+    },
+    email_notification: emailResult,
+  });
 });
 
 ecommerceRouter.get('/orders', requireEcommerceAuth, (req: AuthenticatedRequest, res) => {
@@ -892,7 +975,12 @@ ecommerceRouter.get('/orders/:orderId', requireEcommerceAuth, (req: Authenticate
   }
 
   const items = ecommerceDb.prepare('SELECT * FROM order_items WHERE order_id = ?').all(req.params.orderId);
-  res.json({ order: { ...order, items } });
+  const statusHistory = ecommerceDb
+    .prepare(
+      'SELECT id, status, payment_status, created_at FROM order_status_history WHERE order_id = ? ORDER BY id ASC'
+    )
+    .all(req.params.orderId);
+  res.json({ order: { ...order, items, status_history: statusHistory } });
 });
 
 ecommerceRouter.get('/notifications', requireEcommerceAuth, (req: AuthenticatedRequest, res) => {
@@ -904,6 +992,188 @@ ecommerceRouter.get('/notifications', requireEcommerceAuth, (req: AuthenticatedR
     .all(req.user!.id);
   res.json({ notifications: logs });
 });
+
+ecommerceRouter.get(
+  '/feedback-invitations/:invitationId',
+  (req, res) => {
+    const invitation = ecommerceDb
+      .prepare(
+      `SELECT i.id, i.order_id, i.category, i.custom_question, i.custom_message,
+            i.status, i.email_delivery_status, i.created_at, i.sent_at, i.expires_at,
+            o.status AS order_status
+         FROM feedback_invitations i
+       LEFT JOIN orders o ON o.id = i.order_id
+       WHERE i.id = ? AND (i.order_id IS NULL OR o.user_id = i.user_id)`
+      )
+      .get(req.params.invitationId) as
+      | {
+          id: string;
+        order_id: string | null;
+        category: FeedbackCategory;
+        custom_question: string | null;
+        custom_message: string | null;
+          status: string;
+        email_delivery_status: string;
+          created_at: string;
+          sent_at: string | null;
+          expires_at: string;
+        order_status: string | null;
+        }
+      | undefined;
+
+    if (!invitation) {
+      res.status(404).json({ error: 'Feedback invitation not found.' });
+      return;
+    }
+
+    const review = ecommerceDb
+      .prepare('SELECT rating, feedback_text, created_at FROM feedback_reviews WHERE invitation_id = ?')
+      .get(invitation.id) as
+      | { rating: number; feedback_text: string; created_at: string }
+      | undefined;
+    if (!review) {
+      if (invitation.status === 'REVOKED') {
+        res.status(410).json({ error: 'This feedback invitation has been revoked.' });
+        return;
+      }
+      const expiresAt = new Date(invitation.expires_at).getTime();
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        res.status(410).json({ error: 'This feedback invitation has expired.' });
+        return;
+      }
+      if (
+        invitation.status !== 'SENT' ||
+        invitation.email_delivery_status !== 'SENT'
+      ) {
+        res.status(410).json({ error: 'This feedback invitation is not active.' });
+        return;
+      }
+    }
+    const items = invitation.order_id
+      ? ecommerceDb
+          .prepare('SELECT product_name, quantity FROM order_items WHERE order_id = ?')
+          .all(invitation.order_id)
+      : [];
+
+    res.json({
+      invitation: {
+        invitation_id: invitation.id,
+        order_id: invitation.order_id,
+        category: invitation.category,
+        custom_question: invitation.custom_question,
+        custom_message: invitation.custom_message,
+        status: invitation.status,
+        created_at: invitation.created_at,
+        sent_at: invitation.sent_at,
+        expires_at: invitation.expires_at,
+        order_status: invitation.order_status,
+        items,
+        review_submitted: Boolean(review),
+        review_rating: review?.rating ?? null,
+        review_feedback: review?.feedback_text ?? null,
+        review_created_at: review?.created_at ?? null,
+      },
+    });
+  }
+);
+
+ecommerceRouter.post(
+  '/feedback-invitations/:invitationId/reviews',
+  orderRateLimiter,
+  (req, res) => {
+    const { rating, feedback } = req.body || {};
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Rating must be a whole number from 1 to 5.' });
+      return;
+    }
+    if (feedback !== undefined && (typeof feedback !== 'string' || feedback.length > 2000)) {
+      res.status(400).json({ error: 'Feedback must be text no longer than 2000 characters.' });
+      return;
+    }
+
+    const invitation = ecommerceDb
+      .prepare(
+        `SELECT i.id, i.user_id, i.order_id, i.status, i.expires_at, o.user_id AS order_user_id
+         FROM feedback_invitations i
+         LEFT JOIN orders o ON o.id = i.order_id
+         WHERE i.id = ? AND (i.order_id IS NULL OR o.user_id = i.user_id)`
+      )
+      .get(req.params.invitationId) as
+      | {
+          id: string;
+          user_id: number;
+          order_id: string | null;
+          status: string;
+          expires_at: string;
+          order_user_id: number | null;
+        }
+      | undefined;
+
+    if (!invitation) {
+      res.status(404).json({ error: 'Feedback invitation not found.' });
+      return;
+    }
+    if (invitation.status === 'COMPLETED') {
+      res.status(409).json({ error: 'Feedback has already been submitted for this order.' });
+      return;
+    }
+    const expiresAt = new Date(invitation.expires_at).getTime();
+    if (
+      invitation.status !== 'SENT' ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= Date.now()
+    ) {
+      res.status(410).json({ error: 'This feedback invitation is expired or no longer active.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    try {
+      ecommerceDb.exec('BEGIN IMMEDIATE;');
+      const completed = ecommerceDb
+        .prepare(
+          `UPDATE feedback_invitations SET status = 'COMPLETED'
+           WHERE id = ? AND user_id = ? AND status = 'SENT' AND email_delivery_status = 'SENT'
+             AND expires_at > ?`
+        )
+        .run(invitation.id, invitation.user_id, now);
+      if (Number(completed.changes) !== 1) {
+        ecommerceDb.exec('ROLLBACK;');
+        res.status(409).json({ error: 'Feedback invitation is no longer available.' });
+        return;
+      }
+
+      const inserted = ecommerceDb
+        .prepare(
+          `INSERT INTO feedback_reviews (invitation_id, user_id, order_id, rating, feedback_text, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(invitation.id, invitation.user_id, invitation.order_id, rating, feedback?.trim() || '', now);
+      ecommerceDb.exec('COMMIT;');
+      res.status(201).json({
+        review: {
+          id: Number(inserted.lastInsertRowid),
+          order_id: invitation.order_id,
+          rating,
+          created_at: now,
+        },
+      });
+    } catch (error) {
+      ecommerceDb.exec('ROLLBACK;');
+      if (
+        error &&
+        typeof error === 'object' &&
+        'code' in error &&
+        (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE'
+      ) {
+        res.status(409).json({ error: 'Feedback has already been submitted for this order.' });
+        return;
+      }
+      console.error('Failed to persist customer feedback.');
+      res.status(500).json({ error: 'Unable to save feedback at this time.' });
+    }
+  }
+);
 
 // =========================================================================
 // E-COMMERCE ADMIN OPERATIONS (RBAC Enforced)
@@ -931,6 +1201,156 @@ ecommerceRouter.get('/admin/stats', requireEcommerceAdmin, (_req, res) => {
     total_revenue: Number(revenueRow.total.toFixed(2)),
   });
 });
+
+ecommerceRouter.get('/admin/feedback-customers', requireEcommerceAdmin, (req, res) => {
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+  const customers = ecommerceDb
+    .prepare(
+      `SELECT id, name, email FROM users
+       WHERE role = 'customer'
+         AND (? = '' OR lower(name) LIKE lower(?) OR lower(email) LIKE lower(?))
+       ORDER BY name COLLATE NOCASE
+       LIMIT 100`
+    )
+    .all(search, `%${search}%`, `%${search}%`);
+  res.json({ customers });
+});
+
+ecommerceRouter.get('/admin/feedback-invitations', requireEcommerceAdmin, (req, res) => {
+  const category = typeof req.query.category === 'string' ? req.query.category : 'ALL';
+  const submissionStatus =
+    typeof req.query.submission_status === 'string' ? req.query.submission_status : 'ALL';
+  if (category !== 'ALL' && !isFeedbackCategory(category)) {
+    res.status(400).json({ error: 'Select a valid feedback category.' });
+    return;
+  }
+  if (!['ALL', 'SUBMITTED', 'NOT_SUBMITTED'].includes(submissionStatus)) {
+    res.status(400).json({ error: 'Select a valid feedback submission filter.' });
+    return;
+  }
+
+  const invitations = ecommerceDb
+    .prepare(
+      `SELECT i.id AS invitation_id, i.user_id AS customer_id, u.name AS customer_name,
+              u.email AS customer_email, i.order_id, i.category, i.custom_question,
+              i.custom_message, i.created_at, i.sent_at, i.expires_at, i.status,
+              i.email_delivery_status, i.delivery_error,
+              r.rating AS feedback_rating, r.feedback_text, r.created_at AS feedback_created_at,
+              (r.id IS NOT NULL) AS feedback_submitted
+       FROM feedback_invitations i
+       JOIN users u ON u.id = i.user_id
+       LEFT JOIN feedback_reviews r ON r.invitation_id = i.id
+       WHERE (? = 'ALL' OR i.category = ?)
+         AND (? = 'ALL'
+              OR (? = 'SUBMITTED' AND r.id IS NOT NULL)
+              OR (? = 'NOT_SUBMITTED' AND r.id IS NULL))
+       ORDER BY i.created_at DESC
+       LIMIT 500`
+    )
+    .all(category, category, submissionStatus, submissionStatus, submissionStatus);
+  res.json({ invitations });
+});
+
+ecommerceRouter.post(
+  '/admin/feedback-invitations',
+  requireEcommerceAdmin,
+  orderRateLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    const { customer_id, category, custom_question, custom_message, order_id } = req.body || {};
+    if (!Number.isInteger(customer_id) || customer_id < 1) {
+      res.status(400).json({ error: 'Select a valid customer.' });
+      return;
+    }
+    if (!isFeedbackCategory(category)) {
+      res.status(400).json({ error: 'Select a valid feedback category.' });
+      return;
+    }
+    if (
+      (custom_question !== undefined &&
+        custom_question !== null &&
+        (typeof custom_question !== 'string' || custom_question.length > 500)) ||
+      (custom_message !== undefined &&
+        custom_message !== null &&
+        (typeof custom_message !== 'string' || custom_message.length > 2000))
+    ) {
+      res.status(400).json({ error: 'The custom question or message is invalid or too long.' });
+      return;
+    }
+    if (
+      order_id !== undefined &&
+      order_id !== null &&
+      (typeof order_id !== 'string' || order_id.length > 64)
+    ) {
+      res.status(400).json({ error: 'The optional order reference is invalid.' });
+      return;
+    }
+
+    try {
+      const invitation = await createOrSendFeedbackInvitation({
+        customerId: customer_id,
+        category,
+        customQuestion: typeof custom_question === 'string' ? custom_question : null,
+        customMessage: typeof custom_message === 'string' ? custom_message : null,
+        orderId: typeof order_id === 'string' ? order_id : null,
+      });
+      logEcommerceSecurityEvent({
+        actorUserId: req.user!.id,
+        actorEmail: req.user!.email,
+        eventType: invitation.delivered ? 'FEEDBACK_INVITATION_SENT' : 'FEEDBACK_INVITATION_FAILED',
+        severity: invitation.delivered ? 'INFO' : 'WARN',
+        details: `Feedback invitation (${invitation.category}): ${invitation.email_delivery_status}.`,
+        ipAddress: req.ip || '',
+      });
+      if (!invitation.delivered) {
+        res.status(502).json({
+          error: invitation.error_message || 'The SMTP server did not accept the feedback invitation.',
+          feedback_invitation: invitation,
+        });
+        return;
+      }
+      res.status(201).json({ feedback_invitation: invitation });
+    } catch (error) {
+      console.error('Failed to create feedback invitation:', error);
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Unable to create feedback invitation.',
+      });
+    }
+  }
+);
+
+ecommerceRouter.post(
+  '/admin/feedback-invitations/:invitationId/revoke',
+  requireEcommerceAdmin,
+  orderRateLimiter,
+  (req: AuthenticatedRequest, res) => {
+    const result = ecommerceDb
+      .prepare(
+        `UPDATE feedback_invitations SET status = 'REVOKED'
+         WHERE id = ? AND status IN ('PENDING', 'SENT', 'FAILED')`
+      )
+      .run(req.params.invitationId);
+    if (Number(result.changes) !== 1) {
+      const existing = ecommerceDb
+        .prepare('SELECT status FROM feedback_invitations WHERE id = ?')
+        .get(req.params.invitationId) as { status: string } | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Feedback invitation not found.' });
+        return;
+      }
+      res.status(409).json({ error: `A ${existing.status.toLowerCase()} invitation cannot be revoked.` });
+      return;
+    }
+    logEcommerceSecurityEvent({
+      actorUserId: req.user!.id,
+      actorEmail: req.user!.email,
+      eventType: 'FEEDBACK_INVITATION_REVOKED',
+      severity: 'WARN',
+      details: 'Administrator revoked a feedback invitation.',
+      ipAddress: req.ip || '',
+    });
+    res.json({ revoked: true });
+  }
+);
 
 ecommerceRouter.post('/admin/products', requireEcommerceAdmin, (req: AuthenticatedRequest, res) => {
   const { name, sku, category, price, stock, description, specs, image_url } = req.body || {};
@@ -1260,6 +1680,50 @@ ecommerceRouter.patch('/admin/orders/:orderId/status', requireEcommerceAdmin, as
   }
 });
 
+ecommerceRouter.post(
+  '/admin/orders/:orderId/feedback-invitation',
+  requireEcommerceAdmin,
+  orderRateLimiter,
+  async (req: AuthenticatedRequest, res) => {
+    const order = ecommerceDb
+      .prepare('SELECT id, user_id, status FROM orders WHERE id = ?')
+      .get(req.params.orderId) as { id: string; user_id: number; status: string } | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.status !== 'DELIVERED') {
+      res.status(409).json({ error: 'Feedback invitations require a delivered order.' });
+      return;
+    }
+    const category = req.body?.category ?? 'OVERALL_EXPERIENCE';
+    if (!isFeedbackCategory(category)) {
+      res.status(400).json({ error: 'Select a valid feedback category.' });
+      return;
+    }
+    try {
+      const invitation = await createOrSendFeedbackInvitation({
+        customerId: order.user_id,
+        category,
+        orderId: order.id,
+      });
+      if (!invitation.delivered) {
+        res.status(502).json({
+          error: invitation.error_message || 'The SMTP server did not accept the feedback invitation.',
+          feedback_invitation: invitation,
+        });
+        return;
+      }
+      res.status(201).json({ feedback_invitation: invitation });
+    } catch (error) {
+      console.error('Failed to create feedback invitation:', error);
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Unable to create feedback invitation.',
+      });
+    }
+  }
+);
+
 ecommerceRouter.get('/admin/security-events', requireEcommerceAdmin, (_req, res) => {
   const events = ecommerceDb
     .prepare('SELECT * FROM security_events ORDER BY created_at DESC LIMIT 50')
@@ -1313,6 +1777,304 @@ ecommerceRouter.post(
 // POST /api/verify-order
 // Never exposes passwords, payment details, or full customer records.
 // =========================================================================
+interAppVerifyRouter.post(
+  '/verify-payment-invoice',
+  requireInterAppAuth,
+  verifyOrderRateLimiter,
+  (req, res) => {
+    const {
+      transaction_reference,
+      invoice_number,
+      order_id,
+      claimed_amount,
+      claimed_currency,
+      claimed_payment_status,
+      claimed_invoice_date,
+      requester_email,
+      requester_role,
+    } = req.body || {};
+    if (
+      typeof requester_email !== 'string' ||
+      !requester_email.trim() ||
+      (requester_role !== 'customer' && requester_role !== 'admin') ||
+      (transaction_reference !== undefined &&
+        transaction_reference !== null &&
+        (typeof transaction_reference !== 'string' || transaction_reference.length > 100)) ||
+      (invoice_number !== undefined &&
+        invoice_number !== null &&
+        (typeof invoice_number !== 'string' || invoice_number.length > 100)) ||
+      (order_id !== undefined &&
+        order_id !== null &&
+        (typeof order_id !== 'string' || order_id.length > 64)) ||
+      (claimed_amount !== undefined &&
+        claimed_amount !== null &&
+        (typeof claimed_amount !== 'number' || !Number.isFinite(claimed_amount))) ||
+      (claimed_currency !== undefined &&
+        claimed_currency !== null &&
+        (typeof claimed_currency !== 'string' || !/^[A-Za-z]{3}$/.test(claimed_currency))) ||
+      (claimed_payment_status !== undefined &&
+        claimed_payment_status !== null &&
+        !['PENDING', 'PAID', 'REFUNDED'].includes(claimed_payment_status)) ||
+      (claimed_invoice_date !== undefined &&
+        claimed_invoice_date !== null &&
+        (typeof claimed_invoice_date !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(claimed_invoice_date)))
+    ) {
+      res.status(400).json({ error: 'Valid payment claims and authenticated requester identity are required.' });
+      return;
+    }
+
+    const normalizedEmail = requester_email.trim().toLowerCase();
+    const normalizedTransactionReference =
+      typeof transaction_reference === 'string' ? transaction_reference.trim().toUpperCase() : '';
+    const normalizedInvoiceNumber =
+      typeof invoice_number === 'string' ? invoice_number.trim().toUpperCase() : '';
+    const normalizedOrderId = typeof order_id === 'string' ? order_id.trim().toUpperCase() : '';
+    const requester = ecommerceDb
+      .prepare("SELECT id FROM users WHERE lower(email) = ? AND role = 'customer'")
+      .get(normalizedEmail) as { id: number } | undefined;
+
+    const transaction = normalizedTransactionReference
+      ? (ecommerceDb
+          .prepare(
+            `SELECT t.transaction_reference, t.order_id, t.user_id, t.customer_email, t.amount,
+                    t.currency, t.status, o.user_id AS order_user_id,
+                    o.customer_email AS order_customer_email, o.total_amount AS order_amount,
+                    o.payment_status AS order_payment_status
+             FROM payment_transactions t
+             LEFT JOIN orders o ON o.id = t.order_id
+             WHERE upper(t.transaction_reference) = ?`
+          )
+          .get(normalizedTransactionReference) as
+          | {
+              transaction_reference: string;
+              order_id: string;
+              user_id: number;
+              customer_email: string;
+              amount: number;
+              currency: string;
+              status: string;
+              order_user_id: number | null;
+              order_customer_email: string | null;
+              order_amount: number | null;
+              order_payment_status: string | null;
+            }
+          | undefined)
+      : undefined;
+    const invoice = normalizedInvoiceNumber
+      ? (ecommerceDb
+          .prepare(
+            `SELECT i.invoice_number, i.order_id, i.transaction_reference, i.user_id,
+                    i.customer_email, i.amount, i.currency, i.invoice_date, i.status,
+                    o.user_id AS order_user_id, o.customer_email AS order_customer_email,
+                    o.total_amount AS order_amount, o.payment_status AS order_payment_status
+             FROM invoices i
+             LEFT JOIN orders o ON o.id = i.order_id
+             WHERE upper(i.invoice_number) = ?`
+          )
+          .get(normalizedInvoiceNumber) as
+          | {
+              invoice_number: string;
+              order_id: string;
+              transaction_reference: string;
+              user_id: number;
+              customer_email: string;
+              amount: number;
+              currency: string;
+              invoice_date: string;
+              status: string;
+              order_user_id: number | null;
+              order_customer_email: string | null;
+              order_amount: number | null;
+              order_payment_status: string | null;
+            }
+          | undefined)
+      : undefined;
+
+    const candidates = [transaction, invoice].filter((record) => record !== undefined);
+    const requesterOwnsRecords =
+      Boolean(requester) &&
+      candidates.length > 0 &&
+      candidates.every(
+        (record) =>
+          record!.user_id === requester!.id &&
+          record!.customer_email.toLowerCase() === normalizedEmail &&
+          record!.order_user_id === record!.user_id &&
+          record!.order_customer_email?.toLowerCase() === normalizedEmail
+      );
+    const visibleTransaction = requesterOwnsRecords ? transaction : undefined;
+    const visibleInvoice = requesterOwnsRecords ? invoice : undefined;
+    const transactionFound = Boolean(visibleTransaction);
+    const invoiceFound = Boolean(visibleInvoice);
+    const recordsMatch =
+      transactionFound &&
+      invoiceFound &&
+      visibleTransaction!.transaction_reference.toUpperCase() ===
+        visibleInvoice!.transaction_reference.toUpperCase() &&
+      visibleTransaction!.order_id === visibleInvoice!.order_id &&
+      visibleTransaction!.user_id === visibleInvoice!.user_id;
+    const orderMatches =
+      recordsMatch &&
+      Boolean(normalizedOrderId) &&
+      visibleTransaction!.order_id.toUpperCase() === normalizedOrderId &&
+      visibleInvoice!.order_id.toUpperCase() === normalizedOrderId;
+    const amountMatches =
+      recordsMatch &&
+      claimed_amount !== undefined &&
+      claimed_amount !== null &&
+      Math.round(claimed_amount * 100) === Math.round(visibleTransaction!.amount * 100) &&
+      Math.round(visibleTransaction!.amount * 100) === Math.round(visibleInvoice!.amount * 100) &&
+      visibleTransaction!.order_amount !== null &&
+      Math.round(visibleTransaction!.amount * 100) ===
+        Math.round(visibleTransaction!.order_amount * 100);
+    const currencyMatches =
+      recordsMatch &&
+      typeof claimed_currency === 'string' &&
+      claimed_currency.toUpperCase() === visibleTransaction!.currency.toUpperCase() &&
+      visibleTransaction!.currency.toUpperCase() === visibleInvoice!.currency.toUpperCase() &&
+      visibleTransaction!.currency.toUpperCase() === 'USD';
+    const transactionPaid =
+      recordsMatch &&
+      visibleTransaction!.status === 'PAID' &&
+      visibleTransaction!.order_payment_status === 'PAID';
+    const invoiceStatusValid =
+      invoiceFound && ['ISSUED', 'PAID'].includes(visibleInvoice!.status);
+    const paymentStatusMatches =
+      transactionPaid &&
+      typeof claimed_payment_status === 'string' &&
+      claimed_payment_status.toUpperCase() === visibleTransaction!.status;
+    const invoiceDateMatches =
+      !claimed_invoice_date ||
+      (invoiceFound && visibleInvoice!.invoice_date === claimed_invoice_date);
+
+    res.json({
+      api_available: true,
+      transaction_found: transactionFound,
+      invoice_found: invoiceFound,
+      transaction_reference_matches:
+        transactionFound &&
+        visibleTransaction!.transaction_reference.toUpperCase() === normalizedTransactionReference,
+      invoice_number_matches:
+        invoiceFound && visibleInvoice!.invoice_number.toUpperCase() === normalizedInvoiceNumber,
+      records_match: recordsMatch,
+      order_found: orderMatches,
+      customer_ownership_verified: requesterOwnsRecords && transactionFound && invoiceFound,
+      amount_matches: Boolean(amountMatches),
+      currency_matches: Boolean(currencyMatches),
+      transaction_status: transactionFound ? visibleTransaction!.status : null,
+      transaction_paid: Boolean(transactionPaid),
+      claimed_payment_status_matches: Boolean(paymentStatusMatches),
+      invoice_status: invoiceFound ? visibleInvoice!.status : null,
+      invoice_status_valid: Boolean(invoiceStatusValid),
+      invoice_date: invoiceFound ? visibleInvoice!.invoice_date : null,
+      invoice_date_matches: Boolean(invoiceDateMatches),
+      actual_amount: transactionFound ? visibleTransaction!.amount : null,
+      actual_currency: transactionFound ? visibleTransaction!.currency : null,
+      explanation:
+        transactionFound && invoiceFound && recordsMatch && orderMatches
+          ? 'Payment transaction and invoice records were found for the signed-in customer and checked against the order.'
+          : 'One or more payment, invoice, order, or customer ownership claims could not be verified.',
+    });
+  }
+);
+
+interAppVerifyRouter.post(
+  '/verify-feedback',
+  requireInterAppAuth,
+  verifyOrderRateLimiter,
+  (req, res) => {
+    const {
+      invitation_id,
+      claimed_order_id,
+      claimed_category,
+      claimed_feedback_url,
+      requester_email,
+      requester_role,
+    } = req.body || {};
+
+    if (
+      typeof requester_email !== 'string' ||
+      !requester_email.trim() ||
+      requester_role !== 'customer' ||
+      (invitation_id !== undefined &&
+        (typeof invitation_id !== 'string' || invitation_id.length > 64)) ||
+      (claimed_order_id !== undefined &&
+        (typeof claimed_order_id !== 'string' || claimed_order_id.length > 64)) ||
+      (claimed_category !== undefined &&
+        claimed_category !== null &&
+        !isFeedbackCategory(claimed_category)) ||
+      (claimed_feedback_url !== undefined &&
+        (typeof claimed_feedback_url !== 'string' || claimed_feedback_url.length > 2048))
+    ) {
+      res.status(400).json({ error: 'Valid invitation claims and authenticated customer identity are required.' });
+      return;
+    }
+
+    const requester = ecommerceDb
+      .prepare("SELECT id FROM users WHERE lower(email) = ? AND role = 'customer'")
+      .get(requester_email.trim().toLowerCase()) as { id: number } | undefined;
+    const validInvitationId =
+      typeof invitation_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        invitation_id
+      );
+    const invitation = requester && validInvitationId
+      ? (ecommerceDb
+          .prepare(
+            `SELECT i.id, i.user_id, i.order_id, i.category, i.category_claim_required,
+                    i.order_delivery_required,
+                    i.status, i.approved_url, i.sent_at, i.expires_at,
+                    o.user_id AS order_user_id, o.status AS order_status
+             FROM feedback_invitations i
+             LEFT JOIN orders o ON o.id = i.order_id
+             WHERE i.id = ?`
+          )
+          .get(invitation_id) as
+          | {
+              id: string;
+              user_id: number;
+              order_id: string | null;
+              category: FeedbackCategory;
+              category_claim_required: number;
+              order_delivery_required: number;
+              status: string;
+              approved_url: string;
+              sent_at: string | null;
+              expires_at: string;
+              order_user_id: number | null;
+              order_status: string | null;
+            }
+          | undefined)
+      : undefined;
+
+    const result = evaluateFeedbackInvitation({
+      authenticatedUserId: requester?.id ?? null,
+      invitation: invitation
+        ? {
+            invitationId: invitation.id,
+            userId: invitation.user_id,
+            orderId: invitation.order_id,
+            orderUserId: invitation.order_user_id,
+            orderStatus: invitation.order_status,
+            category: invitation.category,
+            categoryClaimRequired: Boolean(invitation.category_claim_required),
+            orderDeliveryRequired: Boolean(invitation.order_delivery_required),
+            status: invitation.status,
+            approvedUrl: invitation.approved_url,
+            sentAt: invitation.sent_at,
+            expiresAt: invitation.expires_at,
+          }
+        : null,
+      claimedOrderId: typeof claimed_order_id === 'string' ? claimed_order_id : null,
+      claimedCategory: isFeedbackCategory(claimed_category) ? claimed_category : null,
+      claimedFeedbackUrl:
+        typeof claimed_feedback_url === 'string' ? claimed_feedback_url : null,
+    });
+
+    res.json(result);
+  }
+);
+
 interAppVerifyRouter.post(
   '/verify-order',
   requireInterAppAuth,
@@ -1461,3 +2223,6 @@ interAppVerifyRouter.post(
     });
   }
 );
+
+ecommerceRouter.use(returnsRefundsRouter);
+interAppVerifyRouter.use(returnsRefundsVerifyRouter);
