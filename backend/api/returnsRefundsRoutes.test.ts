@@ -115,6 +115,7 @@ test('customer returns, admin transitions, simulated refunds, and verification u
             body: JSON.stringify({
               ...claims,
               requester_email: 'return@example.test',
+              email_recipient: claims.email_recipient || 'return@example.test',
               requester_role: 'customer',
             }),
           });
@@ -259,15 +260,77 @@ test('customer returns, admin transitions, simulated refunds, and verification u
         const verifiedBody = await verified.json();
         assert(verified.status === 200 && verifiedBody.verified, 'correct return and refund claims did not verify');
         assert(!(await (await verify({ ...refundClaims, refund_reference: 'KG-REF-NOT-REAL' })).json()).refund_reference_verified, 'incorrect refund reference was accepted');
+        assert(!(await (await verify({ ...refundClaims, return_request_id: '18C6F7A2-C09C-4A81-B784-25EEC9D57F70' })).json()).return_request_found, 'tampered return request ID was accepted');
+        assert(!(await (await verify({ ...refundClaims, order_id: 'ORD-RET-OTHER' })).json()).order_ownership_verified, 'tampered order ID was accepted');
         assert(!(await (await verify({ ...refundClaims, claimed_refund_amount: 10.01 })).json()).refund_amount_matches, 'incorrect refund amount was accepted');
         assert(!(await (await verify({ ...refundClaims, claimed_refund_currency: 'EUR' })).json()).refund_currency_matches, 'incorrect refund currency was accepted');
-        assert(!(await (await verify({ ...refundClaims, claimed_refund_status: 'PENDING' })).json()).refund_status_matches, 'incorrect refund status was accepted');
+        assert(!(await (await verify({ ...refundClaims, claimed_refund_status: 'FAILED' })).json()).refund_status_matches, 'incorrect refund status was accepted');
         assert(!(await (await verify({ ...refundClaims, transaction_reference: 'KG-TXN-OTHER' })).json()).original_transaction_reference_verified, 'incorrect original transaction reference was accepted');
-        assert(!(await (await verify({ ...refundClaims, claimed_return_status: 'APPROVED' })).json()).return_status_matches, 'incorrect return status was accepted');
+        assert(!(await (await verify({ ...refundClaims, email_recipient: 'attacker@example.test' })).json()).recipient_email_matches, 'mismatched email recipient was accepted');
+        assert(!(await (await verify({ ...refundClaims, claimed_return_status: 'CANCELLED' })).json()).return_status_matches, 'incorrect return status was accepted');
+        const lifecycleClaims = (status, refundStatus = null) => ({
+          ...refundClaims,
+          claimed_return_status: status,
+          refund_claimed: refundStatus !== null,
+          refund_reference: refundStatus ? refundClaims.refund_reference : null,
+          claimed_refund_status: refundStatus,
+          claimed_refund_amount: refundStatus ? 10 : null,
+          claimed_refund_currency: refundStatus ? 'USD' : null,
+          transaction_reference: refundStatus ? refundClaims.transaction_reference : null,
+        });
+        for (const [event, claims] of [
+          ['return requested', lifecycleClaims('REQUESTED')],
+          ['return approved', lifecycleClaims('APPROVED')],
+          ['return received', lifecycleClaims('RETURN_RECEIVED')],
+          ['refund initiated', lifecycleClaims('REFUND_PENDING', 'PENDING')],
+          ['refund completed', lifecycleClaims('REFUNDED', 'COMPLETED')],
+          ['return rejected', { ...lifecycleClaims('REJECTED'), return_request_id: rejectedId }],
+        ]) {
+          const eventResult = await (await verify(claims)).json();
+          assert(eventResult.verified, 'genuine historical ' + event + ' notification was not verified');
+        }
+        const verifyNotificationEmail = async (returnId, returnStatus, refundStatus) => {
+          const refundFields = refundStatus
+            ? [
+                'Refund Reference: ' + refundClaims.refund_reference,
+                'Refund Amount: USD 10.00',
+                'Refund Status: ' + refundStatus,
+                'Original Transaction Reference: KG-TXN-ORD-RET-TEST-1',
+              ]
+            : [];
+          const parsed = parseRawEmailText([
+            'From: Kanso Goods <' + env.smtpFrom + '>',
+            'To: Return Customer <return@example.test>',
+            'Subject: Return notification for ORD-RET-TEST-1',
+            '',
+            'Order ID: ORD-RET-TEST-1',
+            'Return Request ID: ' + returnId,
+            'Return Status: ' + returnStatus,
+            ...refundFields,
+          ].join('\\n'));
+          const result = await verifyReturnsRefundsViaEcommerceApi(
+              parsed,
+              'return@example.test',
+              'customer',
+              (_url, init) => fetch(baseUrl + '/api/verify-return-refund', init)
+            );
+          return { parsed, result };
+        };
+        for (const [event, id, status, refundStatus] of [
+          ['requested', returnId, 'REQUESTED', null],
+          ['approved', returnId, 'APPROVED', null],
+          ['rejected', rejectedId, 'REJECTED', null],
+          ['received', returnId, 'RETURN_RECEIVED', null],
+          ['refund initiated', returnId, 'REFUND_PENDING', 'PENDING'],
+          ['refund completed', returnId, 'REFUNDED', 'COMPLETED'],
+        ]) {
+          const { parsed, result } = await verifyNotificationEmail(id, status, refundStatus);
+          assert(result.verified, 'genuine parsed ' + event + ' email did not verify: ' + JSON.stringify({ parsed, result }));
+        }
         const wrongOwner = await fetch(baseUrl + '/api/verify-return-refund', {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'X-Service-Api-Key': env.interAppApiKey },
-          body: JSON.stringify({ ...refundClaims, requester_email: 'other-return@example.test', requester_role: 'customer' }),
+          body: JSON.stringify({ ...refundClaims, requester_email: 'other-return@example.test', email_recipient: 'other-return@example.test', requester_role: 'customer' }),
         });
         assert(!(await wrongOwner.json()).customer_ownership_verified, 'verification accepted a different customer identity');
         const missingIds = await verify({ ...refundClaims, return_request_id: null, order_id: null });

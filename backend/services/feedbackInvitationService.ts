@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { env } from '../config/env.ts';
 import { isFeedbackCategory, type FeedbackCategory } from '../../shared/feedbackCategories.ts';
+import { buildFeedbackInvitationUrl } from './customerEmailLinks.ts';
 
 const INVITATION_EXPIRY_DAYS = 30;
 
@@ -96,9 +97,10 @@ export async function createOrSendFeedbackInvitation(
     now.getTime() + INVITATION_EXPIRY_DAYS * 24 * 60 * 60 * 1000
   ).toISOString();
   const invitationId = randomUUID();
-  const approvedUrl = new URL(dependencies.appBaseUrl || env.appBaseUrl);
-  approvedUrl.searchParams.set('app', 'ecommerce');
-  approvedUrl.searchParams.set('feedback_invitation', invitationId);
+  const approvedUrl = buildFeedbackInvitationUrl(
+    invitationId,
+    dependencies.appBaseUrl || env.appBaseUrl
+  );
 
   db.prepare(
     `INSERT INTO feedback_invitations
@@ -112,7 +114,7 @@ export async function createOrSendFeedbackInvitation(
     input.category,
     input.customQuestion?.trim() || null,
     input.customMessage?.trim() || null,
-    approvedUrl.toString(),
+    approvedUrl,
     nowIso,
     expiresAt
   );
@@ -142,7 +144,7 @@ export async function createOrSendFeedbackInvitation(
       category: input.category,
       customQuestion: input.customQuestion?.trim() || null,
       customMessage: input.customMessage?.trim() || null,
-      feedbackUrl: approvedUrl.toString(),
+      feedbackUrl: approvedUrl,
       expiresAt,
     });
   } catch (error) {

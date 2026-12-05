@@ -75,6 +75,7 @@ async function startServer() {
   }
 
   httpServer.listen(env.port, '0.0.0.0', () => {
+    console.info(`Effective APP_BASE_URL=${env.appBaseUrl} (source: ${env.appBaseUrlSource})`);
     console.log(`Privacy-Preserving Email Phishing Detection System listening on 0.0.0.0:${env.port}`);
   });
 }

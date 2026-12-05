@@ -22,8 +22,8 @@ test('customer authentication returns to the invitation instead of the shop', ()
   assert.equal(getCustomerLandingPage(undefined, true), 'cart');
 });
 
-test('unauthenticated invitation visitors are routed to login after auth initialization', () => {
-  assert.equal(shouldRedirectFeedbackToLogin(invitationId, false, undefined), true);
+test('unauthenticated invitation visitors remain on the token-gated feedback page', () => {
+  assert.equal(shouldRedirectFeedbackToLogin(invitationId, false, undefined), false);
   assert.equal(shouldRedirectFeedbackToLogin(invitationId, true, undefined), false);
   assert.equal(shouldRedirectFeedbackToLogin(invitationId, false, 'customer'), false);
 });

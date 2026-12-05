@@ -3,6 +3,7 @@ import { env } from '../config/env.ts';
 import { ecommerceDb } from '../database/ecommerceDb.ts';
 import { getFeedbackCategory, type FeedbackCategory } from '../../shared/feedbackCategories.ts';
 import type { ReturnNotificationEvent, ReturnStatus } from '../../shared/returnsRefunds.ts';
+import { buildOrderTrackingUrl } from './customerEmailLinks.ts';
 
 export type OrderStatus =
   | 'ORDER_PLACED'
@@ -290,7 +291,7 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
   errorMessage: string;
 }> {
   const meta = STATUS_DESCRIPTIONS[input.orderStatus];
-  const trackingUrl = `${env.appUrl}/?app=ecommerce&track=${encodeURIComponent(input.orderId)}`;
+  const trackingUrl = buildOrderTrackingUrl(input.orderId);
   const demoLabel = input.demoOnly ? '[DEMO SIMULATION] ' : '';
   const subject = `${demoLabel}[Kanso Goods] ${meta.subjectTag} — Order ${input.orderId}`;
   const headline = input.demoOnly
@@ -565,6 +566,7 @@ export async function sendReturnRefundNotificationEmail(
     REFUND_COMPLETED: 'Simulated refund completed',
   };
   const title = eventDescriptions[input.eventType];
+  const trackingUrl = buildOrderTrackingUrl(input.orderId);
   const refundDetails = input.refundReference
     ? [
         `Refund Reference: ${input.refundReference}`,
@@ -582,6 +584,8 @@ export async function sendReturnRefundNotificationEmail(
     `Return Request ID: ${input.returnRequestId}`,
     `Return Reason: ${input.reason}`,
     `Return Status: ${input.status}`,
+    '',
+    `View order and return status: ${trackingUrl}`,
     ...(input.rejectionReason ? [`Rejection Reason: ${input.rejectionReason}`] : []),
     ...refundDetails,
     '',
@@ -602,6 +606,7 @@ export async function sendReturnRefundNotificationEmail(
     <p><strong>Return Status:</strong> ${escapeHtml(input.status)}</p>
     ${input.rejectionReason ? `<p><strong>Rejection Reason:</strong> ${escapeHtml(input.rejectionReason)}</p>` : ''}
     ${refundHtml}
+    <p><a href="${escapeHtml(trackingUrl)}">View order and return status</a></p>
     <p style="font-size:12px;color:#71717a;">Kanso Goods will never ask for your password or payment credentials by email.</p>
   </div>`;
 

@@ -76,6 +76,7 @@ function validReturnsRefundsEvidence(): ClassificationEvidence {
     returnRequestIdMatches: true,
     orderOwnershipVerified: true,
     customerOwnershipVerified: true,
+    recipientEmailMatches: true,
     returnStatus: 'APPROVED',
     returnStatusMatches: true,
     refundRequired: false,

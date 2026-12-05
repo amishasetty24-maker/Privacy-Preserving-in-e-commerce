@@ -1136,7 +1136,7 @@ ecommerceRouter.post(
            WHERE id = ? AND user_id = ? AND status = 'SENT' AND email_delivery_status = 'SENT'
              AND expires_at > ?`
         )
-        .run(invitation.id, now);
+        .run(invitation.id, invitation.user_id, now);
       if (Number(completed.changes) !== 1) {
         ecommerceDb.exec('ROLLBACK;');
         res.status(409).json({ error: 'Feedback invitation is no longer available.' });

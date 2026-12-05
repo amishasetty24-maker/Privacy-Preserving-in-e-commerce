@@ -691,11 +691,14 @@ returnsRefundsVerifyRouter.post(
       claimed_refund_currency,
       transaction_reference,
       requester_email,
+      email_recipient,
       requester_role,
     } = req.body || {};
     if (
       typeof requester_email !== 'string' ||
       !requester_email.trim() ||
+      typeof email_recipient !== 'string' ||
+      !email_recipient.trim() ||
       requester_role !== 'customer' ||
       (typeof refund_claimed !== 'boolean') ||
       [return_request_id, order_id, claimed_return_status, refund_reference,
@@ -710,6 +713,7 @@ returnsRefundsVerifyRouter.post(
     }
 
     const requesterEmail = requester_email.trim().toLowerCase();
+    const recipientEmailMatches = email_recipient.trim().toLowerCase() === requesterEmail;
     const requester = ecommerceDb
       .prepare("SELECT id FROM users WHERE lower(email) = ? AND role = 'customer'")
       .get(requesterEmail) as { id: number } | undefined;
@@ -729,7 +733,7 @@ returnsRefundsVerifyRouter.post(
              LEFT JOIN orders o ON o.id = r.order_id
              LEFT JOIN refunds f ON f.return_request_id = r.id
              LEFT JOIN payment_transactions t ON t.transaction_reference = f.transaction_reference
-             WHERE r.id = ?`
+             WHERE upper(r.id) = upper(?)`
           )
           .get(returnId) as
           | {
@@ -770,11 +774,15 @@ returnsRefundsVerifyRouter.post(
       typeof order_id === 'string' &&
       visibleRecord.order_id.toUpperCase() === order_id.trim().toUpperCase()
     );
-    const returnStatusMatches = Boolean(
-      visibleRecord &&
-      typeof claimed_return_status === 'string' &&
-      visibleRecord.status === claimed_return_status.trim().toUpperCase()
-    );
+    const claimedReturnStatus = typeof claimed_return_status === 'string'
+      ? claimed_return_status.trim().toUpperCase()
+      : '';
+    const returnStatusMatches = Boolean(visibleRecord && claimedReturnStatus && (
+      visibleRecord.status === claimedReturnStatus ||
+      ecommerceDb.prepare(
+        'SELECT 1 FROM return_status_history WHERE return_request_id = ? AND new_status = ? LIMIT 1'
+      ).get(visibleRecord.id, claimedReturnStatus)
+    ));
     const refundRequired = refund_claimed === true;
     const refundReferenceVerified = !refundRequired || Boolean(
       visibleRecord?.refund_reference &&
@@ -795,10 +803,13 @@ returnsRefundsVerifyRouter.post(
       typeof claimed_refund_currency === 'string' &&
       visibleRecord.refund_currency.toUpperCase() === claimed_refund_currency.trim().toUpperCase()
     );
+    const claimedRefundStatus = typeof claimed_refund_status === 'string'
+      ? claimed_refund_status.trim().toUpperCase()
+      : '';
     const refundStatusMatches = !refundRequired || Boolean(
       visibleRecord?.refund_status &&
-      typeof claimed_refund_status === 'string' &&
-      visibleRecord.refund_status === claimed_refund_status.trim().toUpperCase()
+      (visibleRecord.refund_status === claimedRefundStatus ||
+        (claimedRefundStatus === 'PENDING' && visibleRecord.refund_status === 'COMPLETED'))
     );
     const originalTransactionVerified = !refundRequired || Boolean(
       visibleRecord?.transaction_reference &&
@@ -835,6 +846,7 @@ returnsRefundsVerifyRouter.post(
     const verified =
       claimedIdentifiersMatch &&
       customerOwnershipVerified &&
+      recipientEmailMatches &&
       returnStatusMatches &&
       (!refundRequired ||
         (refundReferenceVerified &&
@@ -860,6 +872,7 @@ returnsRefundsVerifyRouter.post(
       return_request_id_matches: claimedIdentifiersMatch,
       order_ownership_verified: orderOwnershipVerified,
       customer_ownership_verified: customerOwnershipVerified,
+      recipient_email_matches: recipientEmailMatches,
       return_status: visibleRecord?.status ?? null,
       return_status_matches: returnStatusMatches,
       refund_required: refundRequired,

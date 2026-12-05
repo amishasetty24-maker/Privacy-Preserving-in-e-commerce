@@ -52,6 +52,7 @@ export interface ReturnsRefundsClassificationEvidence {
   returnRequestIdMatches: boolean;
   orderOwnershipVerified: boolean;
   customerOwnershipVerified: boolean;
+  recipientEmailMatches: boolean;
   returnStatus: string | null;
   returnStatusMatches: boolean;
   refundRequired: boolean;
@@ -256,6 +257,9 @@ export function classifyEmailEvidence(evidence: ClassificationEvidence): Classif
       }
       if (!returnsRefunds.customerOwnershipVerified) {
         issues.push('customer ownership of the return request could not be verified');
+      }
+      if (!returnsRefunds.recipientEmailMatches) {
+        issues.push('the email recipient does not match the authenticated customer');
       }
       if (!returnsRefunds.returnStatusMatches) {
         issues.push(`the claimed return status does not match the stored status (${returnsRefunds.returnStatus || 'unavailable'})`);

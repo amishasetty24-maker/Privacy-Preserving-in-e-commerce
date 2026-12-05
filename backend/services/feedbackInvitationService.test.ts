@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { FEEDBACK_CATEGORIES, type FeedbackCategory } from '../../shared/feedbackCategories.ts';
+import { env } from '../config/env.ts';
 import { migrateFeedbackSchema } from '../database/feedbackSchema.ts';
 import { createOrSendFeedbackInvitation } from './feedbackInvitationService.ts';
 
@@ -35,6 +36,33 @@ function createDatabase(): DatabaseSync {
 }
 
 const fixedDate = new Date('2026-12-05T00:00:00.000Z');
+
+test('a newly created feedback invitation uses the configured localhost email URL by default', async () => {
+  const db = createDatabase();
+  let emailedUrl = '';
+  try {
+    assert.equal(env.appBaseUrl, 'http://localhost:3000');
+    const invitation = await createOrSendFeedbackInvitation(
+      { customerId: 7, category: 'OVERALL_EXPERIENCE' },
+      {
+        database: db,
+        now: fixedDate,
+        sendEmail: async ({ feedbackUrl }) => {
+          emailedUrl = feedbackUrl;
+          return { delivered: true, messageId: 'message-id', errorMessage: '' };
+        },
+      }
+    );
+    const actualUrl = new URL(invitation.approved_url);
+    assert.equal(invitation.delivered, true);
+    assert.equal(actualUrl.origin, 'http://localhost:3000');
+    assert.equal(actualUrl.searchParams.get('app'), 'ecommerce');
+    assert.equal(actualUrl.searchParams.get('feedback_invitation'), invitation.invitation_id);
+    assert.equal(emailedUrl, invitation.approved_url);
+  } finally {
+    db.close();
+  }
+});
 
 test('administrator can create category-specific invitations without an order reference', async () => {
   const db = createDatabase();

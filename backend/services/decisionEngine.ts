@@ -87,6 +87,7 @@ export interface ReturnsRefundsVerificationResult extends ReturnsRefundsClassifi
   return_request_id_matches: boolean;
   order_ownership_verified: boolean;
   customer_ownership_verified: boolean;
+  recipient_email_matches: boolean;
   return_status: string | null;
   return_status_matches: boolean;
   refund_required: boolean;
@@ -182,6 +183,7 @@ const RETURNS_REFUNDS_UNAVAILABLE: ReturnsRefundsVerificationResult = {
   return_request_id_matches: false,
   order_ownership_verified: false,
   customer_ownership_verified: false,
+  recipient_email_matches: false,
   return_status: null,
   return_status_matches: false,
   refund_required: false,
@@ -201,6 +203,7 @@ const RETURNS_REFUNDS_UNAVAILABLE: ReturnsRefundsVerificationResult = {
   returnRequestIdMatches: false,
   orderOwnershipVerified: false,
   customerOwnershipVerified: false,
+  recipientEmailMatches: false,
   returnStatus: null,
   returnStatusMatches: false,
   refundRequired: false,
@@ -238,6 +241,7 @@ export async function verifyReturnsRefundsViaEcommerceApi(
         claimed_refund_currency: parsed.claimedRefundCurrency,
         transaction_reference: parsed.transactionReference,
         requester_email: customerEmail,
+        email_recipient: parsed.recipientEmail,
         requester_role: requesterRole,
       }),
     });
@@ -256,6 +260,7 @@ export async function verifyReturnsRefundsViaEcommerceApi(
       'return_request_id_matches',
       'order_ownership_verified',
       'customer_ownership_verified',
+      'recipient_email_matches',
       'return_status_matches',
       'refund_required',
       'refund_reference_found',
@@ -292,6 +297,8 @@ export async function verifyReturnsRefundsViaEcommerceApi(
       returnRequestIdMatches: data.return_request_id_matches === true,
       orderOwnershipVerified: data.order_ownership_verified === true,
       customerOwnershipVerified: data.customer_ownership_verified === true,
+      recipientEmailMatches: data.recipient_email_matches === true,
+      recipient_email_matches: data.recipient_email_matches === true,
       returnStatus: data.return_status ?? null,
       returnStatusMatches: data.return_status_matches === true,
       refundRequired: data.refund_required === true,
@@ -889,6 +896,7 @@ export async function runFourCheckPhishingAnalysis(params: {
             orderOwnershipVerified: returnsRefundsVerification.order_ownership_verified,
             customerOwnershipVerified:
               returnsRefundsVerification.customer_ownership_verified,
+            recipientEmailMatches: returnsRefundsVerification.recipient_email_matches,
             returnStatus: returnsRefundsVerification.return_status,
             returnStatusMatches: returnsRefundsVerification.return_status_matches,
             refundRequired: returnsRefundsVerification.refund_required,

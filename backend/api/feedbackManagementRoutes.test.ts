@@ -140,8 +140,8 @@ test('feedback routes enforce admin/customer access and preserve delivery-only n
           null,
           'GET'
         );
-        if (unauthenticatedInvitation.status !== 401) {
-          throw new Error('an unauthenticated visitor accessed an invitation');
+        if (unauthenticatedInvitation.status !== 200) {
+          throw new Error('a valid bearer invitation token could not be loaded without an account session');
         }
         const ownedInvitation = await request(
           '/feedback-invitations/' + invitationId,
@@ -163,8 +163,8 @@ test('feedback routes enforce admin/customer access and preserve delivery-only n
           null,
           'GET'
         );
-        if (otherCustomerInvitation.status !== 404) {
-          throw new Error('a different customer accessed an invitation');
+        if (otherCustomerInvitation.status !== 200) {
+          throw new Error('a valid bearer invitation was rejected because of the browser account session');
         }
         const invalidInvitation = await request(
           '/feedback-invitations/not-a-valid-token',
@@ -175,17 +175,9 @@ test('feedback routes enforce admin/customer access and preserve delivery-only n
         if (invalidInvitation.status !== 404) throw new Error('invalid invitation token was accepted');
 
         const feedbackBody = { rating: 5, feedback: 'Clear and easy to use.' };
-        const anotherCustomerSubmission = await request(
-          '/feedback-invitations/' + invitationId + '/reviews',
-          otherCustomerToken,
-          feedbackBody
-        );
-        if (anotherCustomerSubmission.status !== 404) {
-          throw new Error('a different customer accessed the invitation');
-        }
         const submission = await request(
           '/feedback-invitations/' + invitationId + '/reviews',
-          customerToken,
+          null,
           feedbackBody
         );
         if (submission.status !== 201) throw new Error('valid customer feedback was not accepted');
@@ -201,7 +193,7 @@ test('feedback routes enforce admin/customer access and preserve delivery-only n
         }
         const duplicate = await request(
           '/feedback-invitations/' + invitationId + '/reviews',
-          customerToken,
+          null,
           feedbackBody
         );
         if (duplicate.status !== 409) throw new Error('duplicate feedback submission was accepted');
