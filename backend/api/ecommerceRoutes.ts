@@ -995,13 +995,7 @@ ecommerceRouter.get('/notifications', requireEcommerceAuth, (req: AuthenticatedR
 
 ecommerceRouter.get(
   '/feedback-invitations/:invitationId',
-  requireEcommerceAuth,
-  (req: AuthenticatedRequest, res) => {
-    if (req.user!.role !== 'customer') {
-      res.status(403).json({ error: 'Customer access is required for feedback invitations.' });
-      return;
-    }
-
+  (req, res) => {
     const invitation = ecommerceDb
       .prepare(
       `SELECT i.id, i.order_id, i.category, i.custom_question, i.custom_message,
@@ -1009,9 +1003,9 @@ ecommerceRouter.get(
             o.status AS order_status
          FROM feedback_invitations i
        LEFT JOIN orders o ON o.id = i.order_id
-       WHERE i.id = ? AND i.user_id = ? AND (i.order_id IS NULL OR o.user_id = ?)`
+       WHERE i.id = ? AND (i.order_id IS NULL OR o.user_id = i.user_id)`
       )
-      .get(req.params.invitationId, req.user!.id, req.user!.id) as
+      .get(req.params.invitationId) as
       | {
           id: string;
         order_id: string | null;
@@ -1033,8 +1027,8 @@ ecommerceRouter.get(
     }
 
     const review = ecommerceDb
-      .prepare('SELECT rating, feedback_text, created_at FROM feedback_reviews WHERE invitation_id = ? AND user_id = ?')
-      .get(invitation.id, req.user!.id) as
+      .prepare('SELECT rating, feedback_text, created_at FROM feedback_reviews WHERE invitation_id = ?')
+      .get(invitation.id) as
       | { rating: number; feedback_text: string; created_at: string }
       | undefined;
     if (!review) {
@@ -1085,14 +1079,8 @@ ecommerceRouter.get(
 
 ecommerceRouter.post(
   '/feedback-invitations/:invitationId/reviews',
-  requireEcommerceAuth,
   orderRateLimiter,
-  (req: AuthenticatedRequest, res) => {
-    if (req.user!.role !== 'customer') {
-      res.status(403).json({ error: 'Customer access is required to submit feedback.' });
-      return;
-    }
-
+  (req, res) => {
     const { rating, feedback } = req.body || {};
     if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
       res.status(400).json({ error: 'Rating must be a whole number from 1 to 5.' });
@@ -1105,14 +1093,15 @@ ecommerceRouter.post(
 
     const invitation = ecommerceDb
       .prepare(
-        `SELECT i.id, i.order_id, i.status, i.expires_at, o.user_id AS order_user_id
+        `SELECT i.id, i.user_id, i.order_id, i.status, i.expires_at, o.user_id AS order_user_id
          FROM feedback_invitations i
          LEFT JOIN orders o ON o.id = i.order_id
-         WHERE i.id = ? AND i.user_id = ? AND (i.order_id IS NULL OR o.user_id = ?)`
+         WHERE i.id = ? AND (i.order_id IS NULL OR o.user_id = i.user_id)`
       )
-      .get(req.params.invitationId, req.user!.id, req.user!.id) as
+      .get(req.params.invitationId) as
       | {
           id: string;
+          user_id: number;
           order_id: string | null;
           status: string;
           expires_at: string;
@@ -1147,7 +1136,7 @@ ecommerceRouter.post(
            WHERE id = ? AND user_id = ? AND status = 'SENT' AND email_delivery_status = 'SENT'
              AND expires_at > ?`
         )
-        .run(invitation.id, req.user!.id, now);
+        .run(invitation.id, now);
       if (Number(completed.changes) !== 1) {
         ecommerceDb.exec('ROLLBACK;');
         res.status(409).json({ error: 'Feedback invitation is no longer available.' });
@@ -1159,7 +1148,7 @@ ecommerceRouter.post(
           `INSERT INTO feedback_reviews (invitation_id, user_id, order_id, rating, feedback_text, created_at)
            VALUES (?, ?, ?, ?, ?, ?)`
         )
-        .run(invitation.id, req.user!.id, invitation.order_id, rating, feedback?.trim() || '', now);
+        .run(invitation.id, invitation.user_id, invitation.order_id, rating, feedback?.trim() || '', now);
       ecommerceDb.exec('COMMIT;');
       res.status(201).json({
         review: {

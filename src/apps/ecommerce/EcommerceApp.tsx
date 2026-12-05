@@ -278,7 +278,7 @@ export const EcommerceApp: React.FC<{
   }, [page, initialFeedbackInvitationId, authInitializing, user]);
 
   useEffect(() => {
-    if (page !== 'feedback' || !initialFeedbackInvitationId || user?.role !== 'customer') {
+    if (page !== 'feedback' || !initialFeedbackInvitationId) {
       return;
     }
 
@@ -289,7 +289,7 @@ export const EcommerceApp: React.FC<{
     ecommerceApi
       .get<{ invitation: FeedbackInvitation }>(
         `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}`,
-        true
+        false
       )
       .then((res) => {
         if (active) {
@@ -585,7 +585,7 @@ export const EcommerceApp: React.FC<{
 
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!initialFeedbackInvitationId || user?.role !== 'customer') return;
+    if (!initialFeedbackInvitationId) return;
 
     setErrorMessage('');
     setFlashMessage('');
@@ -594,7 +594,7 @@ export const EcommerceApp: React.FC<{
       await ecommerceApi.post(
         `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}/reviews`,
         { rating: feedbackRating, feedback: feedbackText },
-        true
+        false
       );
       setFeedbackInvitation((current) =>
         current ? { ...current, status: 'COMPLETED', review_submitted: true, review_rating: feedbackRating } : current
@@ -1588,18 +1588,7 @@ export const EcommerceApp: React.FC<{
               Share your feedback with Kanso Goods using this private invitation.
             </p>
 
-            {!user || user.role !== 'customer' ? (
-              <div className="p-4 rounded-lg bg-stone-50 border border-stone-200 text-sm text-zinc-700">
-                Sign in to the customer account that received this invitation to continue.
-                <button
-                  type="button"
-                  onClick={() => setPage('login')}
-                  className="ml-2 text-amber-800 font-medium underline"
-                >
-                  Sign in
-                </button>
-              </div>
-            ) : feedbackLoading ? (
+            {feedbackLoading ? (
               <p className="text-sm text-zinc-600">Loading your invitation…</p>
             ) : feedbackInvitation ? (
               <>

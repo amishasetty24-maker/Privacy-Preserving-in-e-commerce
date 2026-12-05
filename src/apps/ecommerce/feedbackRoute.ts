@@ -40,9 +40,10 @@ export function getCustomerLandingPage(
 }
 
 export function shouldRedirectFeedbackToLogin(
-  feedbackInvitationId: string | undefined,
-  authInitializing: boolean,
-  userRole: string | undefined
+  _feedbackInvitationId: string | undefined,
+  _authInitializing: boolean,
+  _userRole: string | undefined
 ): boolean {
-  return Boolean(feedbackInvitationId) && !authInitializing && !userRole;
+  // Invitation IDs are bearer tokens. The API validates their status and expiry.
+  return false;
 }
