@@ -52,6 +52,13 @@ phishingDb.exec(`
     final_result TEXT NOT NULL CHECK(final_result IN ('VERIFIED', 'SUSPICIOUS', 'UNVERIFIED')),
     reasons_json TEXT NOT NULL DEFAULT '[]',
     checks_json TEXT NOT NULL DEFAULT '{}',
+    communication_category TEXT NOT NULL DEFAULT 'UNKNOWN'
+      CHECK(communication_category IN (
+        'ORDER_AND_DELIVERY',
+        'FEEDBACK_AND_REVIEWS',
+        'PAYMENTS_AND_INVOICES',
+        'UNKNOWN'
+      )),
     analyzed_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id)
   );
@@ -78,6 +85,11 @@ function ensurePhishingColumn(table: string, column: string, definition: string)
 ensurePhishingColumn('users', 'firebase_uid', 'TEXT');
 ensurePhishingColumn('users', 'photo_url', "TEXT DEFAULT ''");
 ensurePhishingColumn('users', 'auth_provider', "TEXT NOT NULL DEFAULT 'password'");
+ensurePhishingColumn(
+  'analysis_history',
+  'communication_category',
+  "TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(communication_category IN ('ORDER_AND_DELIVERY', 'FEEDBACK_AND_REVIEWS', 'PAYMENTS_AND_INVOICES', 'UNKNOWN'))"
+);
 phishingDb.exec(
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_phishing_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL AND firebase_uid != ''"
 );

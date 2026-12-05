@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env.ts';
 import { ecommerceDb } from '../database/ecommerceDb.ts';
+import { getFeedbackCategory, type FeedbackCategory } from '../../shared/feedbackCategories.ts';
 
 export type OrderStatus =
   | 'ORDER_PLACED'
@@ -27,6 +28,23 @@ export interface SendOrderEmailInput {
   items: OrderEmailItem[];
   shippingAddress: string;
   demoOnly?: boolean;
+  transactionReference?: string;
+  invoiceNumber?: string;
+  invoiceDate?: string;
+  currency?: string;
+  paymentStatus?: string;
+}
+
+export interface SendFeedbackInvitationEmailInput {
+  customerName: string;
+  customerEmail: string;
+  orderId: string | null;
+  items: Array<{ product_name: string; quantity: number }>;
+  category: FeedbackCategory;
+  customQuestion: string | null;
+  customMessage: string | null;
+  feedbackUrl: string;
+  expiresAt: string;
 }
 
 export interface SmtpStatusSummary {
@@ -272,6 +290,30 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
         `- ${item.product_name} × ${item.quantity} ($${(item.unit_price * item.quantity).toFixed(2)})`
     )
     .join('\n');
+  const paymentDetails =
+    input.orderStatus === 'PAYMENT_CONFIRMED' &&
+    input.transactionReference &&
+    input.invoiceNumber &&
+    input.invoiceDate
+      ? {
+          transactionReference: input.transactionReference,
+          invoiceNumber: input.invoiceNumber,
+          invoiceDate: input.invoiceDate,
+          paymentStatus: input.paymentStatus || 'PAID',
+          currency: input.currency || 'USD',
+          amount: input.totalAmount,
+        }
+      : null;
+  const paymentDetailsText = paymentDetails
+    ? [
+        `Transaction Reference: ${paymentDetails.transactionReference}`,
+        `Invoice Number: ${paymentDetails.invoiceNumber}`,
+        `Payment Status: ${paymentDetails.paymentStatus}`,
+        'Payment Mode: SIMULATED (prototype only; no bank or payment gateway was used)',
+        `Amount: ${paymentDetails.currency} ${paymentDetails.amount.toFixed(2)}`,
+        `Invoice Date: ${paymentDetails.invoiceDate}`,
+      ]
+    : [];
 
   const bodyText = [
     `Hello ${input.customerName},`,
@@ -284,6 +326,8 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
     `Current Order Status: ${input.orderStatus}`,
     `Shipping Address: ${input.shippingAddress}`,
     ``,
+    ...paymentDetailsText,
+    ...(paymentDetails ? [''] : []),
     `Order Details:`,
     itemLinesText,
     `Total Amount: $${input.totalAmount.toFixed(2)}`,
@@ -302,6 +346,16 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
         `<tr><td style="padding:6px 0;border-bottom:1px solid #e5e5e5;">${escapeHtml(item.product_name)} × ${item.quantity}</td><td style="padding:6px 0;border-bottom:1px solid #e5e5e5;text-align:right;">$${(item.unit_price * item.quantity).toFixed(2)}</td></tr>`
     )
     .join('');
+  const paymentDetailsHtml = paymentDetails
+    ? `<div style="background:#eff6ff;padding:14px 16px;border-radius:6px;margin:16px 0;">
+          <p style="margin:4px 0;"><strong>Transaction Reference:</strong> ${escapeHtml(paymentDetails.transactionReference)}</p>
+          <p style="margin:4px 0;"><strong>Invoice Number:</strong> ${escapeHtml(paymentDetails.invoiceNumber)}</p>
+          <p style="margin:4px 0;"><strong>Payment Status:</strong> ${escapeHtml(paymentDetails.paymentStatus)}</p>
+          <p style="margin:4px 0;"><strong>Payment Mode:</strong> SIMULATED (prototype only; no bank or payment gateway was used)</p>
+          <p style="margin:4px 0;"><strong>Amount:</strong> ${escapeHtml(paymentDetails.currency)} ${paymentDetails.amount.toFixed(2)}</p>
+          <p style="margin:4px 0;"><strong>Invoice Date:</strong> ${escapeHtml(paymentDetails.invoiceDate)}</p>
+        </div>`
+    : '';
 
   const bodyHtml = `
     <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#18181b;line-height:1.5;">
@@ -314,6 +368,7 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
         <p style="margin:4px 0;"><strong>Current Order Status:</strong> ${escapeHtml(input.orderStatus)}</p>
         <p style="margin:4px 0;"><strong>Shipping Address:</strong> ${escapeHtml(input.shippingAddress)}</p>
       </div>
+      ${paymentDetailsHtml}
       <table style="width:100%;border-collapse:collapse;margin:12px 0;">
         ${itemRowsHtml}
         <tr>
@@ -395,4 +450,89 @@ export async function sendOrderNotificationEmail(input: SendOrderEmailInput): Pr
     messageId,
     errorMessage,
   };
+}
+
+export async function sendFeedbackInvitationEmail(
+  input: SendFeedbackInvitationEmailInput
+): Promise<{ delivered: boolean; messageId: string | null; errorMessage: string }> {
+  if (!env.smtpConfigured) {
+    return {
+      delivered: false,
+      messageId: null,
+      errorMessage: `SMTP credentials are incomplete (${env.missingSmtpVars.join(', ')}).`,
+    };
+  }
+
+  const category = getFeedbackCategory(input.category);
+  if (!category) {
+    return {
+      delivered: false,
+      messageId: null,
+      errorMessage: 'The feedback category is invalid.',
+    };
+  }
+  const productLines = input.items.map((item) => `${item.product_name} × ${item.quantity}`);
+  const expiry = new Date(input.expiresAt).toUTCString();
+  const subject = `[Kanso Goods] Feedback request: ${category.label}`;
+  const text = [
+    `Hello ${input.customerName},`,
+    '',
+    `We would appreciate your feedback about your ${category.label.toLowerCase()}.`,
+    '',
+    `Feedback category: ${input.category}`,
+    ...(input.orderId ? [`Order reference: ${input.orderId}`] : []),
+    ...(productLines.length ? ['Items:', ...productLines] : []),
+    ...(input.customQuestion ? ['', `Our question: ${input.customQuestion}`] : []),
+    ...(input.customMessage ? ['', input.customMessage] : []),
+    '',
+    `Share feedback securely on Kanso Goods: ${input.feedbackUrl}`,
+    `This invitation expires on ${expiry}.`,
+    '',
+    'Kanso Goods will never ask for your password or payment credentials by email.',
+  ].join('\n');
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#18181b;line-height:1.5;">
+      <h2>Kanso Goods</h2>
+      <p>Hello ${escapeHtml(input.customerName)},</p>
+      <p>We would appreciate your feedback about your ${escapeHtml(category.label.toLowerCase())}.</p>
+      <p><strong>Feedback category:</strong> ${escapeHtml(input.category)}</p>
+      ${input.orderId ? `<p><strong>Order reference:</strong> ${escapeHtml(input.orderId)}</p>` : ''}
+      ${
+        productLines.length
+          ? `<p><strong>Items:</strong><br/>${productLines.map(escapeHtml).join('<br/>')}</p>`
+          : ''
+      }
+      ${input.customQuestion ? `<p><strong>${escapeHtml(input.customQuestion)}</strong></p>` : ''}
+      ${input.customMessage ? `<p>${escapeHtml(input.customMessage)}</p>` : ''}
+      <p><a href="${escapeHtml(input.feedbackUrl)}">Share feedback on Kanso Goods</a></p>
+      <p>This invitation expires on ${escapeHtml(expiry)}.</p>
+      <p style="font-size:12px;color:#71717a;">Kanso Goods will never ask for your password or payment credentials by email.</p>
+    </div>
+  `.trim();
+
+  try {
+    const info = await createRealSmtpTransporter().sendMail({
+      from: env.smtpFrom,
+      to: input.customerEmail,
+      subject,
+      text,
+      html,
+    });
+    const accepted = Array.isArray(info.accepted) ? info.accepted.length > 0 : false;
+    const rejected = Array.isArray(info.rejected) ? info.rejected.length > 0 : false;
+    if (!accepted || rejected) {
+      return {
+        delivered: false,
+        messageId: info.messageId || null,
+        errorMessage: `SMTP server did not accept the feedback invitation (${(info.rejected || []).map(String).join(', ') || 'recipient rejected'}).`,
+      };
+    }
+    return { delivered: true, messageId: info.messageId || null, errorMessage: '' };
+  } catch (error) {
+    return {
+      delivered: false,
+      messageId: null,
+      errorMessage: sanitizeSmtpError(error),
+    };
+  }
 }

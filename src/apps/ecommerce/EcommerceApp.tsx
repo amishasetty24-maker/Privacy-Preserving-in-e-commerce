@@ -18,6 +18,7 @@ import {
   XCircle,
   Clock,
   Cloud,
+  Star,
 } from 'lucide-react';
 import { ecommerceApi, getEcommerceToken, setEcommerceToken } from '../../api/client.ts';
 import { GoogleSignInButton } from '../../components/GoogleSignInButton.tsx';
@@ -25,26 +26,19 @@ import { useFirebase } from '../../contexts/FirebaseContext.tsx';
 import type {
   EcommerceUser,
   EmailNotificationLog,
+  FeedbackInvitation,
   Order,
   OrderStatus,
   Product,
 } from '../../types/index.ts';
+import { getFeedbackCategory } from '../../../shared/feedbackCategories.ts';
 import { EcommerceAdminPortal } from './EcommerceAdminPortal.tsx';
-
-type EcommercePage =
-  | 'home'
-  | 'shop'
-  | 'product'
-  | 'cart'
-  | 'checkout'
-  | 'payment'
-  | 'orders'
-  | 'track'
-  | 'notifications'
-  | 'profile'
-  | 'login'
-  | 'register'
-  | 'admin';
+import {
+  getCustomerLandingPage,
+  getInitialEcommercePage,
+  shouldRedirectFeedbackToLogin,
+  type EcommercePage,
+} from './feedbackRoute.ts';
 
 interface CartEntry {
   product: Product;
@@ -89,8 +83,9 @@ const ProductImage: React.FC<{ src: string; alt: string; className?: string }> =
 
 export const EcommerceApp: React.FC<{
   initialTrackOrderId?: string;
+  initialFeedbackInvitationId?: string;
   onSendEmailToPhishingChecker: (rawEmail: string) => void;
-}> = ({ initialTrackOrderId, onSendEmailToPhishingChecker }) => {
+}> = ({ initialTrackOrderId, initialFeedbackInvitationId, onSendEmailToPhishingChecker }) => {
   const {
     firebaseUser,
     authReady,
@@ -103,13 +98,13 @@ export const EcommerceApp: React.FC<{
     syncOrderCreated,
     syncOrderPaid,
   } = useFirebase();
-  const [page, setPage] = useState<EcommercePage>(() => {
-  if (initialTrackOrderId) return 'track';
-
-  if (window.location.hash === '#admin') return 'admin';
-
-  return 'home';
-});
+  const [page, setPage] = useState<EcommercePage>(() =>
+    getInitialEcommercePage(
+      initialFeedbackInvitationId,
+      initialTrackOrderId,
+      window.location.hash
+    )
+  );
   const [user, setUser] = useState<EcommerceUser | null>(null);
   const [authInitializing, setAuthInitializing] = useState<boolean>(() => Boolean(getEcommerceToken()));
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
@@ -126,6 +121,12 @@ export const EcommerceApp: React.FC<{
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [trackInput, setTrackInput] = useState(initialTrackOrderId || '');
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
+  const [feedbackInvitation, setFeedbackInvitation] = useState<FeedbackInvitation | null>(null);
+  const [feedbackInvitationError, setFeedbackInvitationError] = useState('');
+  const [feedbackRating, setFeedbackRating] = useState(5);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
 
   const [flashMessage, setFlashMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -184,6 +185,7 @@ export const EcommerceApp: React.FC<{
             setPage('admin');
           } else {
             loadCustomerWorkspace();
+            if (initialFeedbackInvitationId) setPage('feedback');
           }
         })
         .catch(() => {
@@ -196,6 +198,55 @@ export const EcommerceApp: React.FC<{
       setAuthInitializing(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (
+      page === 'feedback' &&
+      shouldRedirectFeedbackToLogin(
+        initialFeedbackInvitationId,
+        authInitializing,
+        user?.role
+      )
+    ) {
+      setPage('login');
+    }
+  }, [page, initialFeedbackInvitationId, authInitializing, user]);
+
+  useEffect(() => {
+    if (page !== 'feedback' || !initialFeedbackInvitationId || user?.role !== 'customer') {
+      return;
+    }
+
+    let active = true;
+    setFeedbackLoading(true);
+    setFeedbackInvitation(null);
+    setFeedbackInvitationError('');
+    ecommerceApi
+      .get<{ invitation: FeedbackInvitation }>(
+        `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}`,
+        true
+      )
+      .then((res) => {
+        if (active) {
+          setFeedbackInvitation(res.invitation);
+          setFeedbackRating(res.invitation.review_rating || 5);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setFeedbackInvitationError(
+            error instanceof Error ? error.message : 'Unable to load feedback invitation.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setFeedbackLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [page, initialFeedbackInvitationId, user]);
 
   useEffect(() => {
     if (initialTrackOrderId) {
@@ -238,7 +289,7 @@ export const EcommerceApp: React.FC<{
       if (user.role === 'admin') {
         setPage('admin');
       } else {
-        setPage(cart.length > 0 ? 'cart' : 'shop');
+        setPage(getCustomerLandingPage(initialFeedbackInvitationId, cart.length > 0));
       }
       return;
     }
@@ -348,7 +399,7 @@ export const EcommerceApp: React.FC<{
       setProfilePhone(regPhone);
       setCheckoutAddress(regAddress);
       await loadCustomerWorkspace();
-      setPage('shop');
+      setPage(getCustomerLandingPage(initialFeedbackInvitationId, false));
       setFlashMessage('Account registered successfully.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Registration failed.');
@@ -382,7 +433,7 @@ export const EcommerceApp: React.FC<{
         setCheckoutAddress(res.user.address || '');
         await loadCustomerWorkspace();
         void syncAppUserProfile('ecommerce_users', outcome.user).catch(() => {});
-        setPage(cart.length > 0 ? 'cart' : 'shop');
+        setPage(getCustomerLandingPage(initialFeedbackInvitationId, cart.length > 0));
         setFlashMessage(`Signed in to Kanso Goods as ${res.user.name}.`);
       } catch (backendErr) {
         await signOutFirebase().catch(() => {});
@@ -409,6 +460,30 @@ export const EcommerceApp: React.FC<{
     }
     setFlashMessage('Signed out of Kanso Goods.');
     setPage('home');
+  };
+
+  const handleSubmitFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!initialFeedbackInvitationId || user?.role !== 'customer') return;
+
+    setErrorMessage('');
+    setFlashMessage('');
+    setFeedbackSubmitting(true);
+    try {
+      await ecommerceApi.post(
+        `/feedback-invitations/${encodeURIComponent(initialFeedbackInvitationId)}/reviews`,
+        { rating: feedbackRating, feedback: feedbackText },
+        true
+      );
+      setFeedbackInvitation((current) =>
+        current ? { ...current, status: 'COMPLETED', review_submitted: true, review_rating: feedbackRating } : current
+      );
+      setFlashMessage('Thank you. Your feedback has been recorded.');
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Unable to submit feedback.');
+    } finally {
+      setFeedbackSubmitting(false);
+    }
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
@@ -1342,6 +1417,142 @@ export const EcommerceApp: React.FC<{
                 Pay Later in My Orders
               </button>
             </div>
+          </div>
+        </main>
+      )}
+
+      {/* PAGE: FEEDBACK INVITATION */}
+      {page === 'feedback' && (
+        <main className="max-w-3xl mx-auto px-6 py-10">
+          <div className="bg-white border border-stone-200 rounded-xl p-7">
+            <div className="flex items-center gap-3 mb-2">
+              <Star className="w-5 h-5 text-amber-700" />
+              <h1 className="font-display-store text-2xl font-semibold text-zinc-900">
+                Feedback and Reviews
+              </h1>
+            </div>
+            <p className="text-sm text-zinc-600 mb-6">
+              Share your feedback with Kanso Goods using this private invitation.
+            </p>
+
+            {!user || user.role !== 'customer' ? (
+              <div className="p-4 rounded-lg bg-stone-50 border border-stone-200 text-sm text-zinc-700">
+                Sign in to the customer account that received this invitation to continue.
+                <button
+                  type="button"
+                  onClick={() => setPage('login')}
+                  className="ml-2 text-amber-800 font-medium underline"
+                >
+                  Sign in
+                </button>
+              </div>
+            ) : feedbackLoading ? (
+              <p className="text-sm text-zinc-600">Loading your invitation…</p>
+            ) : feedbackInvitation ? (
+              <>
+                <div className="mb-6 p-4 rounded-lg bg-stone-50 border border-stone-200 text-sm">
+                  {feedbackInvitation.order_id && (
+                    <>
+                      <p className="font-mono-data font-semibold text-zinc-900">
+                        Order {feedbackInvitation.order_id}
+                      </p>
+                      <p className="text-xs text-zinc-600 mt-1">
+                        {feedbackInvitation.items
+                          .map((item) => `${item.product_name} × ${item.quantity}`)
+                          .join(', ')}
+                      </p>
+                    </>
+                  )}
+                  <p className="font-medium text-zinc-900">
+                    {getFeedbackCategory(feedbackInvitation.category)?.label || feedbackInvitation.category}
+                  </p>
+                  <ul className="mt-2 list-disc pl-5 text-xs text-zinc-600 space-y-1">
+                    {getFeedbackCategory(feedbackInvitation.category)?.questions.map((question) => (
+                      <li key={question}>{question}</li>
+                    ))}
+                  </ul>
+                  {feedbackInvitation.custom_question && (
+                    <p className="mt-3 font-medium text-zinc-800">
+                      {feedbackInvitation.custom_question}
+                    </p>
+                  )}
+                  {feedbackInvitation.custom_message && (
+                    <p className="mt-2 text-xs text-zinc-600">{feedbackInvitation.custom_message}</p>
+                  )}
+                  <p className="text-xs text-zinc-500 mt-2">
+                    Invitation expires {new Date(feedbackInvitation.expires_at).toLocaleString()}.
+                  </p>
+                </div>
+
+                {feedbackInvitation.review_submitted ? (
+                  <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-900">
+                    Feedback already submitted. Thank you.
+                    {feedbackInvitation.review_rating && (
+                      <span className="ml-2">Your rating: {feedbackInvitation.review_rating}/5</span>
+                    )}
+                    {feedbackInvitation.review_feedback && (
+                      <p className="mt-2">{feedbackInvitation.review_feedback}</p>
+                    )}
+                  </div>
+                ) : feedbackInvitation.status !== 'SENT' ||
+                  !Number.isFinite(new Date(feedbackInvitation.expires_at).getTime()) ||
+                  new Date(feedbackInvitation.expires_at).getTime() <= Date.now() ? (
+                  <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+                    This feedback invitation is not active. It may have expired or been revoked.
+                  </div>
+                ) : (
+                  <form onSubmit={handleSubmitFeedback} className="space-y-5">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 mb-2">
+                        Your rating
+                      </label>
+                      <select
+                        value={feedbackRating}
+                        onChange={(event) => setFeedbackRating(Number(event.target.value))}
+                        className="w-full sm:w-48 px-3.5 py-2.5 text-sm bg-white border border-stone-300 rounded-lg"
+                      >
+                        {[5, 4, 3, 2, 1].map((rating) => (
+                          <option key={rating} value={rating}>
+                            {rating} / 5
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-700 mb-2">
+                        Comments (optional)
+                      </label>
+                      <textarea
+                        value={feedbackText}
+                        onChange={(event) => setFeedbackText(event.target.value)}
+                        maxLength={2000}
+                        rows={5}
+                        placeholder="Tell us about your experience."
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-stone-300 rounded-lg resize-y"
+                      />
+                      <p className="text-[11px] text-zinc-500 mt-1">
+                        {feedbackText.length}/2000 characters
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={feedbackSubmitting}
+                      className="px-5 py-2.5 bg-zinc-900 text-white text-sm font-medium rounded-lg hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      {feedbackSubmitting ? 'Submitting…' : 'Submit Feedback'}
+                    </button>
+                  </form>
+                )}
+              </>
+            ) : (
+              <div
+                role="alert"
+                className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900"
+              >
+                {feedbackInvitationError ||
+                  'The invitation could not be loaded. Confirm you are signed in to the customer account that owns it.'}
+              </div>
+            )}
           </div>
         </main>
       )}

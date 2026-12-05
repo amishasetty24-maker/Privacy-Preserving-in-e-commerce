@@ -42,6 +42,30 @@ function validEvidence(): ClassificationEvidence {
   };
 }
 
+function validPaymentInvoiceEvidence(): ClassificationEvidence {
+  const evidence = validEvidence();
+  evidence.communicationCategory = 'PAYMENTS_AND_INVOICES';
+  evidence.paymentInvoice = {
+    apiAvailable: true,
+    transactionFound: true,
+    invoiceFound: true,
+    transactionReferenceMatches: true,
+    invoiceNumberMatches: true,
+    recordsMatch: true,
+    orderFound: true,
+    customerOwnershipVerified: true,
+    amountMatches: true,
+    currencyMatches: true,
+    transactionStatus: 'PAID',
+    transactionPaid: true,
+    claimedPaymentStatusMatches: true,
+    invoiceStatus: 'ISSUED',
+    invoiceStatusValid: true,
+    invoiceDateMatches: true,
+  };
+  return evidence;
+}
+
 test('TEST 1: genuine official message with matching order and authentication is VERIFIED', () => {
   assert.equal(AUTHORIZED_KANSO_SENDER, 'dasrameshdas1234@gmail.com');
   const evidence = validEvidence();
@@ -247,4 +271,73 @@ test('payment and exact cents/currency claims are checked against order history 
   });
   assert.equal(mismatching.amountMatches, false);
   assert.equal(mismatching.paymentStatusMatches, false);
+});
+
+test('pasted and uploaded payment invoice emails extract identifiers and claims', async () => {
+  const message = [
+      `From: Kanso Goods <${AUTHORIZED_KANSO_SENDER}>`,
+      'To: customer@example.test',
+      'Subject: Kanso Goods payment receipt for ORD-KG-99263',
+      'Received: by mx.example.test',
+      'Authentication-Results: mx.example.test; spf=pass; dkim=pass; dmarc=pass; header.from=gmail.com',
+      '',
+      'Transaction Reference: KG-TXN-0123456789',
+      'Invoice Number: KG-INV-20260101-ABCD1234',
+      'Order ID: ORD-KG-99263',
+      'Amount: USD 280.00',
+      'Payment Status: PAID',
+      'Invoice Date: 2026-01-01',
+    ].join('\r\n');
+  const parsedEmails = [
+    parseRawEmailText(message),
+    await parseEmlBuffer(Buffer.from(message)),
+  ];
+
+  for (const parsed of parsedEmails) {
+    assert.equal(parsed.communicationCategory, 'PAYMENTS_AND_INVOICES');
+    assert.equal(parsed.transactionReference, 'KG-TXN-0123456789');
+    assert.equal(parsed.invoiceNumber, 'KG-INV-20260101-ABCD1234');
+    assert.equal(parsed.orderId, 'ORD-KG-99263');
+    assert.equal(parsed.claimedAmount, 280);
+    assert.equal(parsed.claimedCurrency, 'USD');
+    assert.equal(parsed.claimedPaymentStatus, 'PAID');
+    assert.equal(parsed.invoiceDate, '2026-01-01');
+  }
+});
+
+test('ordinary order emails with a payment status are not categorized as invoices', () => {
+  const parsed = parseRawEmailText(
+    [
+      'Subject: Order ORD-KG-99263 status update',
+      '',
+      'Order ID: ORD-KG-99263',
+      'Current Order Status: PAYMENT_CONFIRMED',
+      'Total Amount: $280.00',
+    ].join('\n')
+  );
+  assert.equal(parsed.communicationCategory, 'ORDER_AND_DELIVERY');
+});
+
+test('valid category-specific payment and invoice evidence can be VERIFIED', () => {
+  assert.equal(classifyEmailEvidence(validPaymentInvoiceEvidence()).finalResult, 'VERIFIED');
+});
+
+test('missing payment or invoice verification evidence cannot be VERIFIED', () => {
+  const evidence = validPaymentInvoiceEvidence();
+  evidence.paymentInvoice!.apiAvailable = false;
+  assert.equal(classifyEmailEvidence(evidence).finalResult, 'SUSPICIOUS');
+});
+
+test('mismatched transaction ownership, amount, or invoice status is SUSPICIOUS', () => {
+  const evidence = validPaymentInvoiceEvidence();
+  evidence.paymentInvoice!.customerOwnershipVerified = false;
+  evidence.paymentInvoice!.amountMatches = false;
+  evidence.paymentInvoice!.invoiceStatusValid = false;
+  assert.equal(classifyEmailEvidence(evidence).finalResult, 'SUSPICIOUS');
+});
+
+test('exact sender mismatch remains UNVERIFIED for payment and invoice messages', () => {
+  const evidence = validPaymentInvoiceEvidence();
+  evidence.senderEmail = 'dasrameshdass1234@gmail.com';
+  assert.equal(classifyEmailEvidence(evidence).finalResult, 'UNVERIFIED');
 });

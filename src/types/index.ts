@@ -1,3 +1,5 @@
+import type { FeedbackCategory } from '../../shared/feedbackCategories.ts';
+
 export type OrderStatus =
   | 'ORDER_PLACED'
   | 'PAYMENT_CONFIRMED'
@@ -74,6 +76,24 @@ export interface EmailNotificationLog {
   created_at: string;
 }
 
+export interface FeedbackInvitation {
+  invitation_id: string;
+  order_id: string | null;
+  category: FeedbackCategory;
+  custom_question: string | null;
+  custom_message: string | null;
+  status: string;
+  created_at: string;
+  sent_at: string | null;
+  expires_at: string;
+  order_status: string | null;
+  items: Array<{ product_name: string; quantity: number }>;
+  review_submitted: boolean;
+  review_rating: number | null;
+  review_feedback: string | null;
+  review_created_at: string | null;
+}
+
 export interface PhishingUser {
   id: number;
   name: string;
@@ -86,9 +106,59 @@ export interface PhishingUser {
 }
 
 export type FinalVerdict = 'VERIFIED' | 'SUSPICIOUS' | 'UNVERIFIED';
+export type CommunicationCategory =
+  | 'ORDER_AND_DELIVERY'
+  | 'FEEDBACK_AND_REVIEWS'
+  | 'PAYMENTS_AND_INVOICES'
+  | 'UNKNOWN';
+
+export interface FeedbackVerification {
+  api_available: boolean;
+  invitation_found: boolean;
+  order_found: boolean;
+  order_reference_required: boolean;
+  order_delivery_required: boolean;
+  ownership_verified: boolean;
+  actual_order_id: string | null;
+  actual_order_status: string | null;
+  order_delivered: boolean;
+  invitation_category: FeedbackCategory | null;
+  claimed_category_matches: boolean;
+  invitation_status: string | null;
+  invitation_valid: boolean;
+  claimed_order_matches: boolean;
+  approved_link_matches: boolean;
+  approved_feedback_url: string | null;
+  expires_at: string | null;
+  explanation: string;
+}
+
+export interface PaymentInvoiceVerification {
+  api_available: boolean;
+  transaction_found: boolean;
+  invoice_found: boolean;
+  transaction_reference_matches: boolean;
+  invoice_number_matches: boolean;
+  records_match: boolean;
+  order_found: boolean;
+  customer_ownership_verified: boolean;
+  amount_matches: boolean;
+  currency_matches: boolean;
+  transaction_status: string | null;
+  transaction_paid: boolean;
+  claimed_payment_status_matches: boolean;
+  invoice_status: string | null;
+  invoice_status_valid: boolean;
+  invoice_date: string | null;
+  invoice_date_matches: boolean;
+  actual_amount: number | null;
+  actual_currency: string | null;
+  explanation: string;
+}
 
 export interface PhishingAnalysisResult {
   final_result: FinalVerdict;
+  communication_category?: CommunicationCategory;
   classification_explanation?: string;
   reasons: string[];
   ai_explanation: string;
@@ -98,6 +168,8 @@ export interface PhishingAnalysisResult {
     subject: string;
     body_preview: string;
     urls: string[];
+    feedback_invitation_id?: string | null;
+    feedback_url?: string | null;
     order_id: string | null;
     claimed_status: string | null;
     claimed_status_raw: string | null;
@@ -107,6 +179,9 @@ export interface PhishingAnalysisResult {
     claimed_amount: number | null;
     claimed_currency: string | null;
     claimed_payment_status: 'PENDING' | 'PAID' | 'REFUNDED' | null;
+    transaction_reference: string | null;
+    invoice_number: string | null;
+    invoice_date: string | null;
   };
   checks: {
     sender_verification: {
@@ -146,6 +221,9 @@ export interface PhishingAnalysisResult {
     content_analysis?: {
       suspicious_indicators: string[];
     };
+    feedback_verification?: FeedbackVerification | null;
+    payment_invoice_verification?: PaymentInvoiceVerification | null;
+    communication_category?: CommunicationCategory;
     order_verification: {
       checked: boolean;
       api_available: boolean;
@@ -194,6 +272,7 @@ export interface AnalysisHistoryItem {
   final_result: FinalVerdict;
   reasons: string[];
   checks: PhishingAnalysisResult['checks'];
+  communication_category: CommunicationCategory;
   analyzed_at: string;
 }
 

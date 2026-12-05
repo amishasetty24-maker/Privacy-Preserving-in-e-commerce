@@ -511,7 +511,7 @@ phishingRouter.get('/history', requirePhishingAuth, (req: AuthenticatedRequest, 
       `SELECT id, source_type, sender_email, recipient_email, subject, urls_json,
               order_id, claimed_status, actual_status, order_found, status_matches,
               sender_verified, ml_prediction, ml_confidence, url_risk_level,
-              final_result, reasons_json, checks_json, analyzed_at
+              final_result, reasons_json, checks_json, communication_category, analyzed_at
        FROM analysis_history
        WHERE user_id = ?
        ORDER BY analyzed_at DESC
