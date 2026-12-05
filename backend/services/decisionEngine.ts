@@ -6,6 +6,7 @@ import {
   classifyEmailEvidence,
   detectContentRiskIndicators,
   isAuthorizedKansoSender,
+  type ReturnsRefundsClassificationEvidence,
 } from './classification.ts';
 import type { ParsedEmailFields } from './emailAnalyzerService.ts';
 import { predictEmailWithMl, type MlPredictionResult } from './mlInferenceService.ts';
@@ -79,6 +80,29 @@ export interface PaymentInvoiceVerificationResult {
   explanation: string;
 }
 
+export interface ReturnsRefundsVerificationResult extends ReturnsRefundsClassificationEvidence {
+  api_available: boolean;
+  verified: boolean;
+  return_request_found: boolean;
+  return_request_id_matches: boolean;
+  order_ownership_verified: boolean;
+  customer_ownership_verified: boolean;
+  return_status: string | null;
+  return_status_matches: boolean;
+  refund_required: boolean;
+  refund_reference_found: boolean;
+  refund_reference_verified: boolean;
+  refund_amount_matches: boolean;
+  refund_currency_matches: boolean;
+  refund_status: string | null;
+  refund_status_matches: boolean;
+  original_transaction_reference_verified: boolean;
+  refundable_balance_valid: boolean;
+  actual_refund_amount: number | null;
+  actual_refund_currency: string | null;
+  explanation: string;
+}
+
 export interface FullPhishingAnalysisResult {
   final_result: FinalVerdict;
   communication_category: ParsedEmailFields['communicationCategory'];
@@ -105,6 +129,13 @@ export interface FullPhishingAnalysisResult {
     transaction_reference: string | null;
     invoice_number: string | null;
     invoice_date: string | null;
+    return_request_id: string | null;
+    refund_reference: string | null;
+    claimed_return_status: string | null;
+    claimed_refund_status: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+    claimed_refund_amount: number | null;
+    claimed_refund_currency: string | null;
+    claimed_return_reason: string | null;
   };
   checks: {
     sender_verification: SenderVerificationResult;
@@ -115,6 +146,7 @@ export interface FullPhishingAnalysisResult {
     };
     feedback_verification: FeedbackVerificationResult | null;
     payment_invoice_verification: PaymentInvoiceVerificationResult | null;
+    returns_refunds_verification: ReturnsRefundsVerificationResult | null;
     communication_category: ParsedEmailFields['communicationCategory'];
     order_verification: OrderVerificationResult;
   };
@@ -142,6 +174,141 @@ const PAYMENT_INVOICE_UNAVAILABLE: PaymentInvoiceVerificationResult = {
   actual_currency: null,
   explanation: 'Payment and invoice verification service is unavailable.',
 };
+
+const RETURNS_REFUNDS_UNAVAILABLE: ReturnsRefundsVerificationResult = {
+  api_available: false,
+  verified: false,
+  return_request_found: false,
+  return_request_id_matches: false,
+  order_ownership_verified: false,
+  customer_ownership_verified: false,
+  return_status: null,
+  return_status_matches: false,
+  refund_required: false,
+  refund_reference_found: false,
+  refund_reference_verified: false,
+  refund_amount_matches: false,
+  refund_currency_matches: false,
+  refund_status: null,
+  refund_status_matches: false,
+  original_transaction_reference_verified: false,
+  refundable_balance_valid: false,
+  actual_refund_amount: null,
+  actual_refund_currency: null,
+  explanation: 'Returns and refunds verification service is unavailable.',
+  apiAvailable: false,
+  returnRequestFound: false,
+  returnRequestIdMatches: false,
+  orderOwnershipVerified: false,
+  customerOwnershipVerified: false,
+  returnStatus: null,
+  returnStatusMatches: false,
+  refundRequired: false,
+  refundReferenceFound: false,
+  refundReferenceVerified: false,
+  refundAmountMatches: false,
+  refundCurrencyMatches: false,
+  refundStatus: null,
+  refundStatusMatches: false,
+  originalTransactionReferenceVerified: false,
+  refundableBalanceValid: false,
+};
+
+export async function verifyReturnsRefundsViaEcommerceApi(
+  parsed: ParsedEmailFields,
+  customerEmail: string,
+  requesterRole: 'customer' | 'admin',
+  fetchImpl: typeof fetch = fetch
+): Promise<ReturnsRefundsVerificationResult> {
+  try {
+    const response = await fetchImpl(`http://127.0.0.1:${env.port}/api/verify-return-refund`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Service-Api-Key': env.interAppApiKey,
+      },
+      body: JSON.stringify({
+        return_request_id: parsed.returnRequestId,
+        order_id: parsed.orderId,
+        claimed_return_status: parsed.claimedReturnStatus,
+        refund_claimed: parsed.refundClaimed,
+        refund_reference: parsed.refundReference,
+        claimed_refund_status: parsed.claimedRefundStatus,
+        claimed_refund_amount: parsed.claimedRefundAmount,
+        claimed_refund_currency: parsed.claimedRefundCurrency,
+        transaction_reference: parsed.transactionReference,
+        requester_email: customerEmail,
+        requester_role: requesterRole,
+      }),
+    });
+    if (!response.ok) {
+      return {
+        ...RETURNS_REFUNDS_UNAVAILABLE,
+        explanation: `Returns and refunds verification service returned HTTP ${response.status}.`,
+      };
+    }
+
+    const data = (await response.json()) as Partial<ReturnsRefundsVerificationResult>;
+    const requiredBooleanFields: Array<keyof ReturnsRefundsVerificationResult> = [
+      'api_available',
+      'verified',
+      'return_request_found',
+      'return_request_id_matches',
+      'order_ownership_verified',
+      'customer_ownership_verified',
+      'return_status_matches',
+      'refund_required',
+      'refund_reference_found',
+      'refund_reference_verified',
+      'refund_amount_matches',
+      'refund_currency_matches',
+      'refund_status_matches',
+      'original_transaction_reference_verified',
+      'refundable_balance_valid',
+    ];
+    if (
+      requiredBooleanFields.some((field) => typeof data[field] !== 'boolean') ||
+      typeof data.explanation !== 'string' ||
+      ['return_status', 'refund_status', 'actual_refund_currency'].some(
+        (field) =>
+          data[field as keyof ReturnsRefundsVerificationResult] !== null &&
+          typeof data[field as keyof ReturnsRefundsVerificationResult] !== 'string'
+      ) ||
+      (data.actual_refund_amount !== null &&
+        (typeof data.actual_refund_amount !== 'number' ||
+          !Number.isFinite(data.actual_refund_amount)))
+    ) {
+      return {
+        ...RETURNS_REFUNDS_UNAVAILABLE,
+        explanation: 'Returns and refunds verification service returned an invalid response.',
+      };
+    }
+    return {
+      ...RETURNS_REFUNDS_UNAVAILABLE,
+      ...data,
+      api_available: data.api_available === true,
+      apiAvailable: data.api_available === true,
+      returnRequestFound: data.return_request_found === true,
+      returnRequestIdMatches: data.return_request_id_matches === true,
+      orderOwnershipVerified: data.order_ownership_verified === true,
+      customerOwnershipVerified: data.customer_ownership_verified === true,
+      returnStatus: data.return_status ?? null,
+      returnStatusMatches: data.return_status_matches === true,
+      refundRequired: data.refund_required === true,
+      refundReferenceFound: data.refund_reference_found === true,
+      refundReferenceVerified: data.refund_reference_verified === true,
+      refundAmountMatches: data.refund_amount_matches === true,
+      refundCurrencyMatches: data.refund_currency_matches === true,
+      refundStatus: data.refund_status ?? null,
+      refundStatusMatches: data.refund_status_matches === true,
+      originalTransactionReferenceVerified:
+        data.original_transaction_reference_verified === true,
+      refundableBalanceValid: data.refundable_balance_valid === true,
+    };
+  } catch {
+    return RETURNS_REFUNDS_UNAVAILABLE;
+  }
+}
 
 export async function verifyPaymentInvoiceViaEcommerceApi(
   transactionReference: string | null,
@@ -595,9 +762,18 @@ export async function runFourCheckPhishingAnalysis(params: {
           )
         : null;
 
+  const returnsRefundsVerification =
+    parsed.communicationCategory === 'RETURNS_AND_REFUNDS'
+      ? await verifyReturnsRefundsViaEcommerceApi(
+          parsed,
+          authenticatedCustomerEmail,
+          authenticatedUserRole
+        )
+      : null;
+
   // Check D: E-commerce Order Verification via REST API
   let orderVerification: OrderVerificationResult;
-  if (parsed.orderId) {
+  if (parsed.orderId && parsed.communicationCategory !== 'RETURNS_AND_REFUNDS') {
     orderVerification = await verifyOrderViaEcommerceApi(
       parsed.orderId,
       parsed.claimedStatus,
@@ -629,7 +805,10 @@ export async function runFourCheckPhishingAnalysis(params: {
       amount_matches: null,
       historical_statuses: [],
       historical_event_match: null,
-      explanation: 'No order ID was found in the email to verify against e-commerce records.',
+      explanation:
+        parsed.communicationCategory === 'RETURNS_AND_REFUNDS'
+          ? 'Return/refund emails use the dedicated return verification endpoint.'
+          : 'No order ID was found in the email to verify against e-commerce records.',
     };
   }
 
@@ -701,6 +880,29 @@ export async function runFourCheckPhishingAnalysis(params: {
           invoiceDateMatches: paymentInvoiceVerification.invoice_date_matches,
         }
       : null,
+    returnsRefunds: returnsRefundsVerification
+        ? {
+            apiAvailable: returnsRefundsVerification.api_available,
+            verified: returnsRefundsVerification.verified,
+            returnRequestFound: returnsRefundsVerification.return_request_found,
+            returnRequestIdMatches: returnsRefundsVerification.return_request_id_matches,
+            orderOwnershipVerified: returnsRefundsVerification.order_ownership_verified,
+            customerOwnershipVerified:
+              returnsRefundsVerification.customer_ownership_verified,
+            returnStatus: returnsRefundsVerification.return_status,
+            returnStatusMatches: returnsRefundsVerification.return_status_matches,
+            refundRequired: returnsRefundsVerification.refund_required,
+            refundReferenceFound: returnsRefundsVerification.refund_reference_found,
+            refundReferenceVerified: returnsRefundsVerification.refund_reference_verified,
+            refundAmountMatches: returnsRefundsVerification.refund_amount_matches,
+            refundCurrencyMatches: returnsRefundsVerification.refund_currency_matches,
+            refundStatus: returnsRefundsVerification.refund_status,
+            refundStatusMatches: returnsRefundsVerification.refund_status_matches,
+            originalTransactionReferenceVerified:
+              returnsRefundsVerification.original_transaction_reference_verified,
+            refundableBalanceValid: returnsRefundsVerification.refundable_balance_valid,
+          }
+        : null,
     urlRisk: urlAnalysis.overall_risk,
     contentRiskIndicators,
     mlPrediction: mlAnalysis.model_ready ? mlAnalysis.prediction : 'UNAVAILABLE',
@@ -729,6 +931,7 @@ export async function runFourCheckPhishingAnalysis(params: {
     order_verification: orderVerification,
     feedback_verification: feedbackVerification,
     payment_invoice_verification: paymentInvoiceVerification,
+    returns_refunds_verification: returnsRefundsVerification,
     communication_category: parsed.communicationCategory,
   };
 
@@ -810,6 +1013,13 @@ export async function runFourCheckPhishingAnalysis(params: {
       transaction_reference: parsed.transactionReference,
       invoice_number: parsed.invoiceNumber,
       invoice_date: parsed.invoiceDate,
+      return_request_id: parsed.returnRequestId,
+      refund_reference: parsed.refundReference,
+      claimed_return_status: parsed.claimedReturnStatus,
+      claimed_refund_status: parsed.claimedRefundStatus,
+      claimed_refund_amount: parsed.claimedRefundAmount,
+      claimed_refund_currency: parsed.claimedRefundCurrency,
+      claimed_return_reason: parsed.claimedReturnReason,
     },
     checks: {
       sender_verification: senderVerification,
@@ -820,6 +1030,7 @@ export async function runFourCheckPhishingAnalysis(params: {
       },
       feedback_verification: feedbackVerification,
       payment_invoice_verification: paymentInvoiceVerification,
+      returns_refunds_verification: returnsRefundsVerification,
       communication_category: parsed.communicationCategory,
       order_verification: orderVerification,
     },

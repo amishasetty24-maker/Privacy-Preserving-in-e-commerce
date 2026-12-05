@@ -355,6 +355,13 @@ export const PhishingApp: React.FC<{
         transaction_reference: null,
         invoice_number: null,
         invoice_date: null,
+        return_request_id: null,
+        refund_reference: null,
+        claimed_return_status: null,
+        claimed_refund_status: null,
+        claimed_refund_amount: null,
+        claimed_refund_currency: null,
+        claimed_return_reason: null,
       },
       checks: item.checks,
     });
@@ -912,6 +919,10 @@ export const PhishingApp: React.FC<{
                             ? 'Payments and Invoices'
                             : (analysisResult.communication_category ||
                                 analysisResult.checks.communication_category ||
+                                'UNKNOWN') === 'RETURNS_AND_REFUNDS'
+                              ? 'Returns and Refunds'
+                            : (analysisResult.communication_category ||
+                                analysisResult.checks.communication_category ||
                                 'UNKNOWN').replace(/_/g, ' ')}
                         </span>
                       </div>
@@ -1265,6 +1276,113 @@ export const PhishingApp: React.FC<{
                               ? analysisResult.checks.payment_invoice_verification?.invoice_date_matches
                                 ? 'MATCH'
                                 : 'MISMATCH'
+                              : 'NOT CLAIMED'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {analysisResult.communication_category === 'RETURNS_AND_REFUNDS' && (
+                      <div className="bg-[#111827] border border-slate-800 rounded-xl p-5 md:col-span-2">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                            <PackageCheck className="w-4 h-4 text-sky-400" />
+                            Returns and Refunds Verification
+                          </span>
+                          <span
+                            className={`font-mono-data text-xs font-semibold ${
+                              analysisResult.checks.returns_refunds_verification?.api_available &&
+                              analysisResult.checks.returns_refunds_verification.verified
+                                ? 'text-emerald-400'
+                                : analysisResult.checks.returns_refunds_verification?.api_available
+                                  ? 'text-amber-400'
+                                  : 'text-red-400'
+                            }`}
+                          >
+                            {!analysisResult.checks.returns_refunds_verification?.api_available
+                              ? 'API UNAVAILABLE'
+                              : analysisResult.checks.returns_refunds_verification.verified
+                                ? 'VERIFIED'
+                                : 'NOT VERIFIED'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          {analysisResult.checks.returns_refunds_verification?.explanation ||
+                            'Returns and refunds verification was not available.'}
+                        </p>
+                        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                          <span>
+                            Return request ({analysisResult.extracted.return_request_id || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.return_request_found &&
+                            analysisResult.checks.returns_refunds_verification.return_request_id_matches
+                              ? 'VERIFIED'
+                              : 'FAILED'}
+                          </span>
+                          <span>
+                            Order ownership ({analysisResult.extracted.order_id || 'NOT FOUND'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.order_ownership_verified
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Customer ownership:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.customer_ownership_verified
+                              ? 'PASS'
+                              : 'FAIL'}
+                          </span>
+                          <span>
+                            Return status: claimed {analysisResult.extracted.claimed_return_status || 'NOT CLAIMED'}
+                            {' / stored '}
+                            {analysisResult.checks.returns_refunds_verification?.return_status || 'NOT AVAILABLE'}
+                            {' — '}
+                            {analysisResult.checks.returns_refunds_verification?.return_status_matches
+                              ? 'MATCH'
+                              : 'MISMATCH'}
+                          </span>
+                          <span>
+                            Refund reference ({analysisResult.extracted.refund_reference || 'NOT CLAIMED'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refund_reference_verified
+                                ? 'VERIFIED'
+                                : 'FAILED'
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Refund amount and currency:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refund_amount_matches &&
+                                analysisResult.checks.returns_refunds_verification.refund_currency_matches
+                                ? 'MATCH'
+                                : 'MISMATCH'
+                              : 'NOT CLAIMED'}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? ` · claimed ${analysisResult.extracted.claimed_refund_currency || 'NO CURRENCY'} ${analysisResult.extracted.claimed_refund_amount?.toFixed(2) ?? 'NO AMOUNT'}`
+                              : ''}
+                            {analysisResult.checks.returns_refunds_verification?.actual_refund_amount !== null &&
+                            analysisResult.checks.returns_refunds_verification?.actual_refund_amount !== undefined
+                              ? ` · ${analysisResult.checks.returns_refunds_verification.actual_refund_currency || 'USD'} ${analysisResult.checks.returns_refunds_verification.actual_refund_amount.toFixed(2)}`
+                              : ''}
+                          </span>
+                          <span>
+                            Refund status:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? `${analysisResult.extracted.claimed_refund_status || 'NOT CLAIMED'} / ${analysisResult.checks.returns_refunds_verification.refund_status || 'NOT AVAILABLE'} — ${analysisResult.checks.returns_refunds_verification.refund_status_matches ? 'MATCH' : 'MISMATCH'}`
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Original transaction reference ({analysisResult.extracted.transaction_reference || 'NOT CLAIMED'}):{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.original_transaction_reference_verified
+                                ? 'VERIFIED'
+                                : 'FAILED'
+                              : 'NOT CLAIMED'}
+                          </span>
+                          <span>
+                            Refundable balance:{' '}
+                            {analysisResult.checks.returns_refunds_verification?.refund_required
+                              ? analysisResult.checks.returns_refunds_verification.refundable_balance_valid
+                                ? 'VALID'
+                                : 'INVALID'
                               : 'NOT CLAIMED'}
                           </span>
                         </div>

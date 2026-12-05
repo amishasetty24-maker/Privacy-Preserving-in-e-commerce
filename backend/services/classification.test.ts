@@ -66,6 +66,31 @@ function validPaymentInvoiceEvidence(): ClassificationEvidence {
   return evidence;
 }
 
+function validReturnsRefundsEvidence(): ClassificationEvidence {
+  const evidence = validEvidence();
+  evidence.communicationCategory = 'RETURNS_AND_REFUNDS';
+  evidence.returnsRefunds = {
+    apiAvailable: true,
+    verified: true,
+    returnRequestFound: true,
+    returnRequestIdMatches: true,
+    orderOwnershipVerified: true,
+    customerOwnershipVerified: true,
+    returnStatus: 'APPROVED',
+    returnStatusMatches: true,
+    refundRequired: false,
+    refundReferenceFound: false,
+    refundReferenceVerified: true,
+    refundAmountMatches: true,
+    refundCurrencyMatches: true,
+    refundStatus: null,
+    refundStatusMatches: true,
+    originalTransactionReferenceVerified: true,
+    refundableBalanceValid: true,
+  };
+  return evidence;
+}
+
 test('TEST 1: genuine official message with matching order and authentication is VERIFIED', () => {
   assert.equal(AUTHORIZED_KANSO_SENDER, 'dasrameshdas1234@gmail.com');
   const evidence = validEvidence();
@@ -338,6 +363,78 @@ test('mismatched transaction ownership, amount, or invoice status is SUSPICIOUS'
 
 test('exact sender mismatch remains UNVERIFIED for payment and invoice messages', () => {
   const evidence = validPaymentInvoiceEvidence();
+  evidence.senderEmail = 'dasrameshdass1234@gmail.com';
+  assert.equal(classifyEmailEvidence(evidence).finalResult, 'UNVERIFIED');
+});
+
+test('return and refund emails extract stored-record claims without falling into payment classification', async () => {
+  const message = [
+    `From: Kanso Goods <${AUTHORIZED_KANSO_SENDER}>`,
+    'To: customer@example.test',
+    'Subject: Simulated refund completed for ORD-KG-99263',
+    'Received: by mx.example.test',
+    'Authentication-Results: mx.example.test; spf=pass; dkim=pass; dmarc=pass; header.from=gmail.com',
+    '',
+    'Order ID: ORD-KG-99263',
+    'Return Request ID: 18c6f7a2-c09c-4a81-b784-25eec9d57f7b',
+    'Return Status: REFUNDED',
+    'Return Reason: Product arrived damaged',
+    'Refund Reference: KG-REF-2B99C413ABCD45E7',
+    'Refund Amount: USD 12.50',
+    'Refund Status: COMPLETED',
+    'Original Transaction Reference: KG-TXN-0123456789',
+  ].join('\r\n');
+  const parsedEmails = [parseRawEmailText(message), await parseEmlBuffer(Buffer.from(message))];
+  for (const parsed of parsedEmails) {
+    assert.equal(parsed.communicationCategory, 'RETURNS_AND_REFUNDS');
+    assert.equal(parsed.returnRequestId, '18C6F7A2-C09C-4A81-B784-25EEC9D57F7B');
+    assert.equal(parsed.refundReference, 'KG-REF-2B99C413ABCD45E7');
+    assert.equal(parsed.claimedReturnStatus, 'REFUNDED');
+    assert.equal(parsed.claimedRefundStatus, 'COMPLETED');
+    assert.equal(parsed.claimedRefundAmount, 12.5);
+    assert.equal(parsed.claimedRefundCurrency, 'USD');
+    assert.equal(parsed.claimedReturnReason, 'Product arrived damaged');
+    assert.equal(parsed.transactionReference, 'KG-TXN-0123456789');
+    assert.equal(parsed.refundClaimed, true);
+  }
+});
+
+test('ordinary payment and order messages are not detected as return or refund communications', () => {
+  const payment = parseRawEmailText(
+    'Subject: Payment confirmed\n\nTransaction Reference: KG-TXN-0123456789\nInvoice Number: KG-INV-12345\nPayment Status: PAID'
+  );
+  const order = parseRawEmailText(
+    'Subject: Order ORD-KG-99263 delivered\n\nOrder ID: ORD-KG-99263\nCurrent Order Status: DELIVERED'
+  );
+  assert.equal(payment.communicationCategory, 'PAYMENTS_AND_INVOICES');
+  assert.equal(order.communicationCategory, 'ORDER_AND_DELIVERY');
+});
+
+test('return messages missing their return-request ID remain unverified', () => {
+  const parsed = parseRawEmailText(
+    'Subject: Return request update\n\nOrder ID: ORD-KG-99263\nReturn Status: REQUESTED'
+  );
+  assert.equal(parsed.communicationCategory, 'RETURNS_AND_REFUNDS');
+  assert.equal(parsed.returnRequestId, null);
+  const evidence = validReturnsRefundsEvidence();
+  evidence.returnsRefunds!.returnRequestFound = false;
+  evidence.returnsRefunds!.returnRequestIdMatches = false;
+  assert.equal(classifyEmailEvidence(evidence).finalResult, 'SUSPICIOUS');
+});
+
+test('valid return evidence can be VERIFIED and missing required return evidence cannot', () => {
+  assert.equal(classifyEmailEvidence(validReturnsRefundsEvidence()).finalResult, 'VERIFIED');
+  const missing = validReturnsRefundsEvidence();
+  missing.returnsRefunds!.returnRequestIdMatches = false;
+  assert.equal(classifyEmailEvidence(missing).finalResult, 'SUSPICIOUS');
+  const refundClaim = validReturnsRefundsEvidence();
+  refundClaim.returnsRefunds!.refundRequired = true;
+  refundClaim.returnsRefunds!.refundReferenceVerified = false;
+  assert.equal(classifyEmailEvidence(refundClaim).finalResult, 'SUSPICIOUS');
+});
+
+test('exact sender mismatch remains UNVERIFIED for return and refund messages', () => {
+  const evidence = validReturnsRefundsEvidence();
   evidence.senderEmail = 'dasrameshdass1234@gmail.com';
   assert.equal(classifyEmailEvidence(evidence).finalResult, 'UNVERIFIED');
 });

@@ -12,6 +12,7 @@ export interface ParsedEmailFields {
     | 'ORDER_AND_DELIVERY'
     | 'FEEDBACK_AND_REVIEWS'
     | 'PAYMENTS_AND_INVOICES'
+    | 'RETURNS_AND_REFUNDS'
     | 'UNKNOWN';
   feedbackInvitationId: string | null;
   feedbackCategory: FeedbackCategory | null;
@@ -19,6 +20,14 @@ export interface ParsedEmailFields {
   transactionReference: string | null;
   invoiceNumber: string | null;
   invoiceDate: string | null;
+  returnRequestId: string | null;
+  refundReference: string | null;
+  claimedReturnStatus: string | null;
+  claimedRefundStatus: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  claimedRefundAmount: number | null;
+  claimedRefundCurrency: string | null;
+  claimedReturnReason: string | null;
+  refundClaimed: boolean;
   orderId: string | null;
   claimedStatus: OrderStatus | null;
   claimedStatusRaw: string | null;
@@ -99,7 +108,8 @@ function extractFeedbackDetails(
   body: string,
   urls: string[],
   orderId: string | null,
-  paymentInvoiceIntent: boolean
+  paymentInvoiceIntent: boolean,
+  returnsRefundIntent: boolean
 ): {
   communicationCategory: ParsedEmailFields['communicationCategory'];
   feedbackInvitationId: string | null;
@@ -126,15 +136,20 @@ function extractFeedbackDetails(
     /\bfeedback category\s*:\s*([A-Z_]+)\b/i
   )?.[1]?.toUpperCase();
   const isFeedback = invitationIds.size === 1 || (intentPresent && (Boolean(orderId) || candidates.length > 0));
+  const isExplicitFeedbackInvitation = invitationIds.size === 1;
 
   return {
-    communicationCategory: isFeedback
+    communicationCategory: isExplicitFeedbackInvitation
       ? 'FEEDBACK_AND_REVIEWS'
-      : paymentInvoiceIntent
-        ? 'PAYMENTS_AND_INVOICES'
-        : orderId
-          ? 'ORDER_AND_DELIVERY'
-          : 'UNKNOWN',
+      : returnsRefundIntent
+        ? 'RETURNS_AND_REFUNDS'
+        : isFeedback
+          ? 'FEEDBACK_AND_REVIEWS'
+        : paymentInvoiceIntent
+          ? 'PAYMENTS_AND_INVOICES'
+          : orderId
+            ? 'ORDER_AND_DELIVERY'
+            : 'UNKNOWN',
     feedbackInvitationId: invitationIds.size === 1 ? Array.from(invitationIds)[0] : null,
     feedbackCategory: claimedCategory && isFeedbackCategory(claimedCategory) ? claimedCategory : null,
     feedbackUrl: candidates.length === 1 ? candidates[0] : null,
@@ -177,6 +192,79 @@ function extractPaymentInvoiceDetails(subject: string, body: string): {
     invoiceNumber,
     invoiceDate,
     hasPaymentInvoiceIntent,
+  };
+}
+
+function extractReturnsRefundDetails(subject: string, body: string): {
+  returnRequestId: string | null;
+  refundReference: string | null;
+  claimedReturnStatus: string | null;
+  claimedRefundStatus: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  claimedRefundAmount: number | null;
+  claimedRefundCurrency: string | null;
+  claimedReturnReason: string | null;
+  refundClaimed: boolean;
+  hasReturnsRefundIntent: boolean;
+} {
+  const combined = `${subject}\n${body}`;
+  const returnRequestId =
+    combined.match(
+      /\breturn\s+request\s+(?:id|number|no\.?|#)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{5,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const refundReference =
+    combined.match(
+      /\brefund\s+(?:reference|ref|id|number|no\.?)\s*[:=#-]?\s*([A-Z0-9][A-Z0-9-]{5,79})\b/i
+    )?.[1]?.toUpperCase() || null;
+  const explicitReturnStatus = combined.match(
+    /\breturn\s+status\s*[:=]\s*(REQUESTED|APPROVED|REJECTED|RETURN_RECEIVED|REFUND_PENDING|REFUNDED)\b/i
+  )?.[1]?.toUpperCase();
+  const returnPhrase = combined.match(
+    /\breturn\s+request\s+(?:has\s+been\s+|was\s+)?(approved|rejected|received|requested)\b/i
+  )?.[1]?.toUpperCase();
+  const claimedReturnStatus =
+    explicitReturnStatus ||
+    (returnPhrase === 'RECEIVED'
+      ? 'RETURN_RECEIVED'
+      : returnPhrase || null);
+  const explicitRefundStatus = combined.match(
+    /\brefund\s+status\s*[:=]\s*(PENDING|COMPLETED|FAILED)\b/i
+  )?.[1]?.toUpperCase();
+  const claimedRefundStatus = (explicitRefundStatus ||
+    (/\brefund\s+(?:has\s+been\s+)?(?:initiated|pending)\b/i.test(combined)
+      ? 'PENDING'
+      : /\brefund\s+(?:has\s+been\s+)?(?:completed|complete|refunded)\b/i.test(combined)
+        ? 'COMPLETED'
+        : /\brefund\s+(?:has\s+been\s+)?failed\b/i.test(combined)
+          ? 'FAILED'
+          : null)) as 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+  const amountMatch = combined.match(
+    /\brefund\s+amount\s*[:=]?\s*(?:(USD|INR|EUR|GBP)\s*)?([$€£₹])?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i
+  );
+  const parsedAmount = amountMatch ? Number(amountMatch[3].replace(/,/g, '')) : NaN;
+  const claimedRefundAmount = Number.isFinite(parsedAmount) ? parsedAmount : null;
+  const symbol = amountMatch?.[2];
+  const claimedRefundCurrency =
+    amountMatch?.[1]?.toUpperCase() ||
+    (symbol === '$' ? 'USD' : symbol === '€' ? 'EUR' : symbol === '£' ? 'GBP' : symbol === '₹' ? 'INR' : null);
+  const claimedReturnReason =
+    combined.match(/\breturn\s+reason\s*[:=]\s*([^\r\n]+)/i)?.[1]?.trim().slice(0, 300) || null;
+  const hasReturnsRefundIntent =
+    /\breturn\s+request\b|\breturn\s+(?:status|approved|rejected|received|request|items?)\b|\brefund\s+(?:reference|ref|status|amount|initiated|pending|completed|complete|failed)\b/i.test(
+      combined
+    );
+  return {
+    returnRequestId,
+    refundReference,
+    claimedReturnStatus,
+    claimedRefundStatus,
+    claimedRefundAmount,
+    claimedRefundCurrency,
+    claimedReturnReason,
+    refundClaimed:
+      /\brefund\s+(?:reference|ref|id|number|no\.?|status|amount|initiated|pending|completed|complete|failed|refunded)\b|\breturn\s+status\s*[:=]\s*(?:REFUND_PENDING|REFUNDED)\b/i.test(
+        combined
+      ),
+    hasReturnsRefundIntent,
   };
 }
 
@@ -340,12 +428,14 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
   const urls = extractUrls(bodyText, htmlBody);
   const orderId = extractOrderId(subject, bodyText);
   const paymentInvoiceDetails = extractPaymentInvoiceDetails(subject, bodyText);
+  const returnsRefundDetails = extractReturnsRefundDetails(subject, bodyText);
   const feedbackDetails = extractFeedbackDetails(
     subject,
     bodyText,
     urls,
     orderId,
-    paymentInvoiceDetails.hasPaymentInvoiceIntent
+    paymentInvoiceDetails.hasPaymentInvoiceIntent,
+    returnsRefundDetails.hasReturnsRefundIntent
   );
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText);
   const claimedEvent = extractClaimedEvent(subject, bodyText);
@@ -371,6 +461,14 @@ export async function parseEmlBuffer(buffer: Buffer): Promise<ParsedEmailFields>
     transactionReference: paymentInvoiceDetails.transactionReference,
     invoiceNumber: paymentInvoiceDetails.invoiceNumber,
     invoiceDate: paymentInvoiceDetails.invoiceDate,
+    returnRequestId: returnsRefundDetails.returnRequestId,
+    refundReference: returnsRefundDetails.refundReference,
+    claimedReturnStatus: returnsRefundDetails.claimedReturnStatus,
+    claimedRefundStatus: returnsRefundDetails.claimedRefundStatus,
+    claimedRefundAmount: returnsRefundDetails.claimedRefundAmount,
+    claimedRefundCurrency: returnsRefundDetails.claimedRefundCurrency,
+    claimedReturnReason: returnsRefundDetails.claimedReturnReason,
+    refundClaimed: returnsRefundDetails.refundClaimed,
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,
@@ -523,12 +621,14 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
   const urls = extractUrls(normalized);
   const orderId = extractOrderId(subject, bodyText || normalized);
   const paymentInvoiceDetails = extractPaymentInvoiceDetails(subject, bodyText || normalized);
+  const returnsRefundDetails = extractReturnsRefundDetails(subject, bodyText || normalized);
   const feedbackDetails = extractFeedbackDetails(
     subject,
     bodyText || normalized,
     urls,
     orderId,
-    paymentInvoiceDetails.hasPaymentInvoiceIntent
+    paymentInvoiceDetails.hasPaymentInvoiceIntent,
+    returnsRefundDetails.hasReturnsRefundIntent
   );
   const { status, raw } = extractClaimedOrderStatus(subject, bodyText || normalized);
   const claimedEvent = extractClaimedEvent(subject, bodyText || normalized);
@@ -549,6 +649,14 @@ export function parseRawEmailText(rawInput: string): ParsedEmailFields {
     transactionReference: paymentInvoiceDetails.transactionReference,
     invoiceNumber: paymentInvoiceDetails.invoiceNumber,
     invoiceDate: paymentInvoiceDetails.invoiceDate,
+    returnRequestId: returnsRefundDetails.returnRequestId,
+    refundReference: returnsRefundDetails.refundReference,
+    claimedReturnStatus: returnsRefundDetails.claimedReturnStatus,
+    claimedRefundStatus: returnsRefundDetails.claimedRefundStatus,
+    claimedRefundAmount: returnsRefundDetails.claimedRefundAmount,
+    claimedRefundCurrency: returnsRefundDetails.claimedRefundCurrency,
+    claimedReturnReason: returnsRefundDetails.claimedReturnReason,
+    refundClaimed: returnsRefundDetails.refundClaimed,
     orderId,
     claimedStatus: status,
     claimedStatusRaw: raw,

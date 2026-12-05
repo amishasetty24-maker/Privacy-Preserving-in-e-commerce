@@ -43,6 +43,7 @@ import {
   isFeedbackCategory,
   type FeedbackCategory,
 } from '../../shared/feedbackCategories.ts';
+import { returnsRefundsRouter, returnsRefundsVerifyRouter } from './returnsRefundsRoutes.ts';
 
 export const ecommerceRouter = express.Router();
 export const interAppVerifyRouter = express.Router();
@@ -974,7 +975,12 @@ ecommerceRouter.get('/orders/:orderId', requireEcommerceAuth, (req: Authenticate
   }
 
   const items = ecommerceDb.prepare('SELECT * FROM order_items WHERE order_id = ?').all(req.params.orderId);
-  res.json({ order: { ...order, items } });
+  const statusHistory = ecommerceDb
+    .prepare(
+      'SELECT id, status, payment_status, created_at FROM order_status_history WHERE order_id = ? ORDER BY id ASC'
+    )
+    .all(req.params.orderId);
+  res.json({ order: { ...order, items, status_history: statusHistory } });
 });
 
 ecommerceRouter.get('/notifications', requireEcommerceAuth, (req: AuthenticatedRequest, res) => {
@@ -2228,3 +2234,6 @@ interAppVerifyRouter.post(
     });
   }
 );
+
+ecommerceRouter.use(returnsRefundsRouter);
+interAppVerifyRouter.use(returnsRefundsVerifyRouter);

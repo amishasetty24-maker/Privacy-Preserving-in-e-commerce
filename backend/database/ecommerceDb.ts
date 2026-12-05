@@ -5,6 +5,7 @@ import path from 'path';
 import { env } from '../config/env.ts';
 import { migrateFeedbackSchema } from './feedbackSchema.ts';
 import { migratePaymentInvoiceSchema } from './paymentInvoiceSchema.ts';
+import { migrateReturnsRefundsSchema } from './returnsRefundsSchema.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -178,6 +179,7 @@ ecommerceDb.exec(`
 
 migrateFeedbackSchema(ecommerceDb);
 migratePaymentInvoiceSchema(ecommerceDb);
+migrateReturnsRefundsSchema(ecommerceDb);
 
 function ensureEcommerceColumn(table: string, column: string, definition: string): void {
   const cols = ecommerceDb.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;

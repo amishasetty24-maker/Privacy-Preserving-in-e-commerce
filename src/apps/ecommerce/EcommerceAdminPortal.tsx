@@ -28,6 +28,7 @@ import type {
   Product,
   SmtpStatusSummary,
   SmtpTestResult,
+  ReturnRequestRecord,
 } from '../../types/index.ts';
 import {
   FEEDBACK_CATEGORIES,
@@ -115,7 +116,7 @@ export const EcommerceAdminPortal: React.FC<{
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  const [tab, setTab] = useState<'orders' | 'products' | 'feedback' | 'security' | 'smtp'>('orders');
+  const [tab, setTab] = useState<'orders' | 'products' | 'feedback' | 'returns' | 'security' | 'smtp'>('orders');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -146,6 +147,10 @@ export const EcommerceAdminPortal: React.FC<{
   const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [feedbackSending, setFeedbackSending] = useState(false);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestRecord[]>([]);
+  const [returnSearch, setReturnSearch] = useState('');
+  const [returnLoading, setReturnLoading] = useState(false);
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
 
   // Product form modal state
   const [showProductForm, setShowProductForm] = useState(false);
@@ -225,6 +230,84 @@ export const EcommerceAdminPortal: React.FC<{
         ? current
         : String(customerResult.customers[0]?.id || '')
     );
+  };
+
+  const loadReturnManagement = async () => {
+    const params = new URLSearchParams({ search: returnSearch });
+    const result = await ecommerceApi.get<{ return_requests: ReturnRequestRecord[] }>(
+      `/admin/returns?${params.toString()}`,
+      true
+    );
+    setReturnRequests(result.return_requests);
+  };
+
+  useEffect(() => {
+    if (tab !== 'returns' || adminUser?.role !== 'admin') return;
+    let active = true;
+    setReturnLoading(true);
+    const timer = window.setTimeout(() => {
+      loadReturnManagement()
+        .catch((err) => {
+          if (active) {
+            setErrorMessage(err instanceof Error ? err.message : 'Failed to load return management.');
+          }
+        })
+        .finally(() => {
+          if (active) setReturnLoading(false);
+        });
+    }, 200);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [tab, adminUser, returnSearch]);
+
+  const updateReturnStatus = async (
+    returnRequestId: string,
+    status: 'APPROVED' | 'REJECTED' | 'RETURN_RECEIVED',
+    reason?: string
+  ) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.patch(
+        `/admin/returns/${encodeURIComponent(returnRequestId)}/status`,
+        { status, reason },
+        true
+      );
+      setBannerMessage(`Return request ${returnRequestId} updated to ${status}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to update the return request.');
+    }
+  };
+
+  const initiateReturnRefund = async (returnRequestId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.post(`/admin/returns/${encodeURIComponent(returnRequestId)}/refund`, {}, true);
+      setBannerMessage(`Simulated refund initiated for return request ${returnRequestId}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to initiate the simulated refund.');
+    }
+  };
+
+  const completeReturnRefund = async (returnRequestId: string) => {
+    setErrorMessage('');
+    setBannerMessage('');
+    try {
+      await ecommerceApi.post(
+        `/admin/returns/${encodeURIComponent(returnRequestId)}/refund/complete`,
+        {},
+        true
+      );
+      setBannerMessage(`Simulated refund completed for return request ${returnRequestId}.`);
+      await loadReturnManagement();
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to complete the simulated refund.');
+    }
   };
 
   useEffect(() => {
@@ -815,6 +898,15 @@ export const EcommerceAdminPortal: React.FC<{
           </button>
           <button
             type="button"
+            onClick={() => setTab('returns')}
+            className={`px-4 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'returns' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
+            }`}
+          >
+            Returns Management
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('security')}
             className={`px-4 py-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               tab === 'security' ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
@@ -1359,6 +1451,152 @@ export const EcommerceAdminPortal: React.FC<{
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'returns' && (
+        <section className="space-y-5">
+          <div className="bg-white border border-stone-200 rounded-xl p-5">
+            <label className="relative block max-w-xl">
+              <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-400" />
+              <input
+                type="search"
+                value={returnSearch}
+                onChange={(event) => setReturnSearch(event.target.value)}
+                placeholder="Search customer name, email, or order ID"
+                className="w-full pl-9 pr-3 py-2 text-sm border border-stone-300 rounded-lg"
+              />
+            </label>
+            <p className="mt-3 text-xs text-zinc-500">
+              Refunds are simulated prototype operations; no bank or payment gateway is contacted.
+            </p>
+          </div>
+          {returnLoading ? (
+            <div className="bg-white border border-stone-200 rounded-xl p-8 text-sm text-zinc-500">
+              Loading return requests...
+            </div>
+          ) : returnRequests.length === 0 ? (
+            <div className="bg-white border border-stone-200 rounded-xl p-8 text-sm text-zinc-500">
+              No return requests found.
+            </div>
+          ) : (
+            returnRequests.map((request) => (
+              <article key={request.id} className="bg-white border border-stone-200 rounded-xl p-5">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-mono-data text-sm font-semibold text-zinc-900">
+                      Return {request.id}
+                    </h2>
+                    <p className="mt-1 text-xs text-zinc-600">
+                      {request.customer_name} · {request.customer_email} · Order {request.order_id}
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Created {new Date(request.created_at).toLocaleString()}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 bg-amber-50 text-amber-800 rounded-full text-xs font-semibold">
+                    {request.status}
+                  </span>
+                </div>
+                <div className="mt-4 grid md:grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-700">Reason</p>
+                    <p className="text-zinc-600">{request.reason}</p>
+                    {request.description && <p className="mt-1 text-xs text-zinc-500">{request.description}</p>}
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-700">Requested items</p>
+                    <ul className="text-zinc-600">
+                      {request.items.map((item) => (
+                        <li key={item.id}>
+                          {item.product_name} × {item.quantity} · ${item.requested_return_amount.toFixed(2)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                {request.refund_reference && (
+                  <div className="mt-3 p-3 bg-blue-50 rounded-lg text-xs text-blue-900">
+                    Simulated refund {request.refund_reference} · {request.refund_currency} {request.refund_amount?.toFixed(2)} · {request.refund_status}
+                    {request.transaction_reference ? ` · Original transaction ${request.transaction_reference}` : ''}
+                  </div>
+                )}
+                <div className="mt-4 flex flex-wrap items-end gap-3">
+                  {request.status === 'REQUESTED' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void updateReturnStatus(request.id, 'APPROVED')}
+                        className="px-3 py-2 bg-emerald-700 text-white rounded-lg text-xs"
+                      >
+                        Approve
+                      </button>
+                      <label className="text-xs text-zinc-600">
+                        Rejection reason
+                        <input
+                          required
+                          maxLength={500}
+                          value={rejectionReasons[request.id] || ''}
+                          onChange={(event) =>
+                            setRejectionReasons((current) => ({ ...current, [request.id]: event.target.value }))
+                          }
+                          className="mt-1 block px-3 py-2 border border-stone-300 rounded-lg"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={!rejectionReasons[request.id]?.trim()}
+                        onClick={() =>
+                          void updateReturnStatus(request.id, 'REJECTED', rejectionReasons[request.id])
+                        }
+                        className="px-3 py-2 bg-red-700 text-white rounded-lg text-xs disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                  {request.status === 'APPROVED' && (
+                    <button
+                      type="button"
+                      onClick={() => void updateReturnStatus(request.id, 'RETURN_RECEIVED')}
+                      className="px-3 py-2 bg-zinc-900 text-white rounded-lg text-xs"
+                    >
+                      Mark return received
+                    </button>
+                  )}
+                  {request.status === 'RETURN_RECEIVED' && (
+                    <button
+                      type="button"
+                      onClick={() => void initiateReturnRefund(request.id)}
+                      className="px-3 py-2 bg-amber-700 text-white rounded-lg text-xs"
+                    >
+                      Initiate simulated refund
+                    </button>
+                  )}
+                  {request.status === 'REFUND_PENDING' && request.refund_status === 'PENDING' && (
+                    <button
+                      type="button"
+                      onClick={() => void completeReturnRefund(request.id)}
+                      className="px-3 py-2 bg-emerald-700 text-white rounded-lg text-xs"
+                    >
+                      Complete simulated refund
+                    </button>
+                  )}
+                </div>
+                <div className="mt-4 border-t border-stone-100 pt-3">
+                  <p className="text-xs font-semibold text-zinc-700">Request history</p>
+                  <ol className="mt-2 space-y-1">
+                    {request.history.map((entry, index) => (
+                      <li key={`${entry.new_status}-${index}`} className="text-xs text-zinc-500">
+                        {entry.new_status} · {entry.changed_by_email} · {new Date(entry.changed_at).toLocaleString()}
+                        {entry.reason ? ` · ${entry.reason}` : ''}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              </article>
+            ))
+          )}
+        </section>
       )}
 
       {/* Security Events Tab */}

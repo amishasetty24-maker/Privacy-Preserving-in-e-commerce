@@ -6,6 +6,7 @@ export type EcommercePage =
   | 'checkout'
   | 'payment'
   | 'orders'
+  | 'returns'
   | 'track'
   | 'feedback'
   | 'notifications'

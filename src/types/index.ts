@@ -1,4 +1,5 @@
 import type { FeedbackCategory } from '../../shared/feedbackCategories.ts';
+import type { RefundStatus, ReturnStatus } from '../../shared/returnsRefunds.ts';
 
 export type OrderStatus =
   | 'ORDER_PLACED'
@@ -45,6 +46,14 @@ export interface OrderItem {
   quantity: number;
 }
 
+export interface OrderStatusHistoryEntry {
+  id: number;
+  status: OrderStatus;
+  payment_status: string;
+  created_at: string;
+  reason?: string | null;
+}
+
 export interface Order {
   id: string;
   user_id: number;
@@ -58,6 +67,7 @@ export interface Order {
   created_at: string;
   updated_at: string;
   items: OrderItem[];
+  status_history?: OrderStatusHistoryEntry[];
   demo_eligible?: boolean;
   demo_progression_scheduled?: boolean;
 }
@@ -94,6 +104,60 @@ export interface FeedbackInvitation {
   review_created_at: string | null;
 }
 
+export interface ReturnRequestItem {
+  id: number;
+  order_item_id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  requested_return_amount: number;
+}
+
+export interface ReturnStatusHistoryEntry {
+  previous_status: ReturnStatus | null;
+  new_status: ReturnStatus;
+  changed_at: string;
+  reason: string | null;
+  changed_by_email: string;
+}
+
+export interface ReturnRequestRecord {
+  id: string;
+  order_id: string;
+  user_id: number;
+  customer_name: string;
+  customer_email: string;
+  reason: string;
+  description: string;
+  status: ReturnStatus;
+  created_at: string;
+  updated_at: string;
+  refund_reference: string | null;
+  refund_amount: number | null;
+  refund_currency: string | null;
+  refund_status: RefundStatus | null;
+  refund_created_at: string | null;
+  refund_completed_at: string | null;
+  transaction_reference: string | null;
+  items: ReturnRequestItem[];
+  history: ReturnStatusHistoryEntry[];
+}
+
+export interface EligibleReturnOrder {
+  id: string;
+  created_at: string;
+  total_amount: number;
+  currency: string;
+  items: Array<{
+    order_item_id: number;
+    product_name: string;
+    unit_price: number;
+    quantity: number;
+    requested_quantity: number;
+    remaining_quantity: number;
+  }>;
+}
+
 export interface PhishingUser {
   id: number;
   name: string;
@@ -110,6 +174,7 @@ export type CommunicationCategory =
   | 'ORDER_AND_DELIVERY'
   | 'FEEDBACK_AND_REVIEWS'
   | 'PAYMENTS_AND_INVOICES'
+  | 'RETURNS_AND_REFUNDS'
   | 'UNKNOWN';
 
 export interface FeedbackVerification {
@@ -156,6 +221,29 @@ export interface PaymentInvoiceVerification {
   explanation: string;
 }
 
+export interface ReturnsRefundsVerification {
+  api_available: boolean;
+  verified: boolean;
+  return_request_found: boolean;
+  return_request_id_matches: boolean;
+  order_ownership_verified: boolean;
+  customer_ownership_verified: boolean;
+  return_status: string | null;
+  return_status_matches: boolean;
+  refund_required: boolean;
+  refund_reference_found: boolean;
+  refund_reference_verified: boolean;
+  refund_amount_matches: boolean;
+  refund_currency_matches: boolean;
+  refund_status: string | null;
+  refund_status_matches: boolean;
+  original_transaction_reference_verified: boolean;
+  refundable_balance_valid: boolean;
+  actual_refund_amount: number | null;
+  actual_refund_currency: string | null;
+  explanation: string;
+}
+
 export interface PhishingAnalysisResult {
   final_result: FinalVerdict;
   communication_category?: CommunicationCategory;
@@ -182,6 +270,13 @@ export interface PhishingAnalysisResult {
     transaction_reference: string | null;
     invoice_number: string | null;
     invoice_date: string | null;
+    return_request_id?: string | null;
+    refund_reference?: string | null;
+    claimed_return_status?: string | null;
+    claimed_refund_status?: 'PENDING' | 'COMPLETED' | 'FAILED' | null;
+    claimed_refund_amount?: number | null;
+    claimed_refund_currency?: string | null;
+    claimed_return_reason?: string | null;
   };
   checks: {
     sender_verification: {
@@ -223,6 +318,7 @@ export interface PhishingAnalysisResult {
     };
     feedback_verification?: FeedbackVerification | null;
     payment_invoice_verification?: PaymentInvoiceVerification | null;
+    returns_refunds_verification?: ReturnsRefundsVerification | null;
     communication_category?: CommunicationCategory;
     order_verification: {
       checked: boolean;
